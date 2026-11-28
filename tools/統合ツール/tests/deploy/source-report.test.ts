@@ -90,6 +90,32 @@ describe('buildSourceDeployRecordMarkdown', () => {
     expect(skipped).toContain('「プレビューの変更を公開」から続けて本番へ反映できます');
   });
 
+  // 項目の結果の文は、kintone の入力エラーの場所（先頭の数件）と「この項目では … まで書き込み済み」の注記を 2 行目以降に持つ。
+  // 画面（項目ごとの結果）はこれを示すのに、記録の「理由」は 1 行目だけを載せて、どのフィールドの何が悪いか・途中まで書き込んだことが抜けていた。
+  it('項目別の結果の理由に、kintone の入力エラーの場所と途中まで書き込んだことを残し、通信情報の行は載せない', () => {
+    const message = [
+      '入力内容が正しくありません。',
+      'フィールド「priority」の初期値: 初期値「至急」は選択肢にありません。',
+      'フィールド「tags」の選択肢: 選択肢を1つ以上指定してください。',
+      'ほか 2 件',
+      '[API] PUT /k/v1/preview/app/form/fields.json app=20 payload={"properties":{"secret":"PAYLOAD-BODY"}}',
+      '（この項目では フィールド追加 まで書き込み済みです。差分を取得し直して現在の状態を確認してください）'
+    ].join('\n');
+    const failed: SourceDeployResult = {
+      goal: 'production',
+      apply: { ...result.apply, sections: [{ sectionKey: 'fieldSettings', label: 'フィールド設定', status: 'ng', message, partiallyWritten: true }, { sectionKey: 'viewSettings', label: '一覧', status: 'pending', message: '中断のため未実行' }] },
+      deploySkipped: '反映先プレビューへの書き込みが完了しなかった項目があるため、本番へは反映していません。'
+    };
+    const text = buildSourceDeployRecordMarkdown({ ...input, result: failed });
+    const row = text.split('\n').find((line) => line.startsWith('| フィールド設定 |')) || '';
+    expect(row).toContain('入力内容が正しくありません。');
+    expect(row).toContain('フィールド「priority」の初期値: 初期値「至急」は選択肢にありません。');
+    expect(row).toContain('ほか 2 件');
+    expect(row).toContain('フィールド追加 まで書き込み済みです');
+    expect(text).not.toContain('PAYLOAD-BODY');
+    expect(text).not.toContain('[API]');
+  });
+
   it('プレビューまでのときは本番へ反映していないと書く', () => {
     const preview = buildSourceDeployRecordMarkdown({ ...input, goal: 'preview', result: { goal: 'preview', apply: result.apply } });
     expect(preview).toContain('- 目標: プレビューまで（本番へは反映しない）');
