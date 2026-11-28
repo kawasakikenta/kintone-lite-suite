@@ -4,6 +4,9 @@ import { previewReflectStandalone, runApplyPreviewStandalone } from '../../src/t
 import { runFieldApplyMultiStandalone, runFieldApplyStandalone } from '../../src/tabs/field-standalone';
 import { runApplyJsConfigMultiStandalone, runApplyJsConfigStandalone } from '../../src/tabs/jsconfig-standalone';
 
+// JS/CSS 設定の反映前の保存はブラウザのダウンロード（downloadBlob）で保存する。ここでは呼び出しを記録するだけにする。
+vi.mock('../../src/utils', async original => ({ ...await original<typeof import('../../src/utils')>(), downloadBlob: vi.fn() }));
+
 // 書き込みの応答が届かなかった（通信エラー・応答の無い 5xx）とき、kintone 側では反映されていた場合と、されていなかった場合。
 // 送り直しで「成功したのに revision 競合」と表示したり、二重に送ったりしないことを、状態を持つ合成 kintone で確かめる。
 
