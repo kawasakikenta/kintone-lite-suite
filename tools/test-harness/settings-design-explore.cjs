@@ -126,6 +126,7 @@ async function exposedToReader(cdp) {
 /**
  * 設計書 HTML の目次の引き出し（開いた状態から始める）。開くと中の先頭の項目へ移り、Tab・Shift+Tab は引き出しの中で回り、
  * 背面（操作バー・本文）へは移れず、読み上げにも出ない。閉じたら開いたボタンへ戻る（Esc・×・幕）。
+ * 目次の項目を選んで閉じたときは、移った先の見出しへ移り、次の Tab はそこから本文を進む。
  */
 async function checkTocDrawerFocus(page, cdp, toggle, width, shot) {
   const isOpen = () => page.evaluate(() => document.documentElement.classList.contains('toc-open'));
@@ -159,6 +160,31 @@ async function checkTocDrawerFocus(page, cdp, toggle, width, shot) {
   await page.keyboard.press('Enter');
   assert.equal(await isOpen(), false, `HTML ${width}px: × で閉じる`);
   assert.equal(await focusedOf(page), 'toc-toggle', `HTML ${width}px: × で閉じると、開いたボタンへ戻る`);
+  // 目次の項目を選んで閉じる: 移った先の見出しへ
+  await open();
+  await page.locator('#toc a[href="#sec-processSettings"]').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.id === 'h-processSettings', null, { timeout: 3000 }).catch(() => {});
+  assert.deepEqual(
+    await page.evaluate(() => ({ open: document.documentElement.classList.contains('toc-open'), hash: location.hash, focused: document.activeElement?.id || document.activeElement?.tagName })),
+    { open: false, hash: '#sec-processSettings', focused: 'h-processSettings' },
+    `HTML ${width}px: 目次の項目を選ぶと閉じて、移った先の見出しへフォーカスが移る`
+  );
+  // なめらかなスクロールが終わるのを待つ（長い設計書では 1 秒を超える）
+  for (let i = 0, last = -1; i < 40; i += 1) { const y = await page.evaluate(() => window.scrollY); if (y === last) break; last = y; await page.waitForTimeout(150); }
+  const place = await page.evaluate(() => {
+    const heading = document.getElementById('h-processSettings').getBoundingClientRect();
+    const bar = document.querySelector('.topbar').getBoundingClientRect();
+    return { belowBar: heading.top >= bar.bottom - 1, inView: heading.bottom <= window.innerHeight };
+  });
+  assert.deepEqual(place, { belowBar: true, inView: true }, `HTML ${width}px: 移った先の見出しは操作バーの下に見えている`);
+  await shot(`${width}-toc-link`);
+  await page.keyboard.press('Tab');
+  assert.deepEqual(
+    await page.evaluate(() => { const el = document.activeElement; return { inMain: !!el?.closest('main'), after: !!(document.getElementById('h-processSettings').compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) }; }),
+    { inMain: true, after: true },
+    `HTML ${width}px: 次の Tab は、移った先から本文を進む`
+  );
   // 開いたまま 1024px 以上へ広げると閉じて、背面の inert も外す
   await open();
   await page.setViewportSize({ width: 1440, height: 844 });
