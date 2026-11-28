@@ -295,6 +295,8 @@ function register(scenario, ctx) {
     const log = `${await statusText()}\n${await logText()}`;
     assert.match(log, /確定済み: 100件 \/ 失敗チャンク: 101～200件目 \/ 未処理: 150件（全250件）/);
     assert.match(log, /CSV 151行目・案件番号［code］: 値がほかのレコードと重複しています/, '拒否された行を CSV の行番号で示す');
+    // 同じ CSV のまま再実行すると確定済みの 100 件が二重に登録されるため、どの行が登録済みかと、除いてから再実行することを示す
+    assert.match(log, /確定済みの 100件（CSV 2行目 〜 CSV 101行目）は追加済みです。同じ内容のまま再実行すると二重に追加されるため、確定済みの分を除いてから再実行してください。/, log);
     assert.match(await statusText(), /1アプリ中1アプリで失敗しました|エラー/);
     const shown = await statusText();
     assert.match(shown, /CSV 151行目・案件番号［code］: 値がほかのレコードと重複しています/, `拒否された行とフィールドをステータスにも示す: ${shown}`);
@@ -626,6 +628,7 @@ function register(scenario, ctx) {
     const log = `${await statusText()}\n${await logText()}`;
     assert.match(log, /確定済み: 100件 \/ 失敗チャンク: 101～200件目 \/ 未処理: 150件（全250件）/);
     assert.match(log, /コピー元レコードID 150・案件番号［code］: 値がほかのレコードと重複しています/);
+    assert.match(log, /確定済みの 100件（コピー元レコードID 1 〜 コピー元レコードID 100）は追加済みです。同じ内容のまま再実行すると二重に追加される/, log);
     assert.match(await statusText(), /コピー元レコードID 150・案件番号［code］: 値がほかのレコードと重複しています/, `ステータスにも示す: ${await statusText()}`);
     assert.equal((await recordsOf(102)).length, 101);
     ok('コピー: 100 件ずつ追加し、拒否された塊の原因をコピー元のレコード ID で示し、確定済み・未処理が実際と一致');

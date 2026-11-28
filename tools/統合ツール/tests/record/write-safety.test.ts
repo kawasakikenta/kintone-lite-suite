@@ -157,6 +157,44 @@ describe('a chunk whose response never arrived is reported as unconfirmed', () =
   });
 });
 
+// レコードの追加（CSV取込・コピー）は冪等ではない。途中で拒否・中止されたあと、確定済みの分を除かずに同じ CSV・同じ条件で再実行すると、
+// 確定済みの分が二重に登録される。以前は「確定済み: 100件」の件数だけで、どの行が登録済みか・再実行で二重になることを示していなかった。
+describe('a stopped append tells which records are already added, so a re-run does not add them twice', () => {
+  const rejection = Object.assign(new Error('入力内容が正しくありません。'), { code: 'CB_VA01', id: 'abc', errors: { 'records[50].title.value': { messages: ['必須です。'] } } });
+  const NOTE = '確定済みの 100件（CSV 2行目 〜 CSV 101行目）は追加済みです。同じ内容のまま再実行すると二重に追加されるため、確定済みの分を除いてから再実行してください。';
+
+  it('names the added rows when a later chunk is rejected (appends only, and only when something was added)', async () => {
+    const items = Array.from({ length: 250 }, (_, i) => i);
+    const fail = (at: number) => async (_chunk: number[], index: number) => { if (index === at) throw rejection; };
+    const error: any = await writeInChunks(items, 'CSV取込', fail(1), undefined, 100, index => `CSV ${index + 2}行目`, undefined, undefined, { appends: true }).catch(caught => caught);
+    expect(error.message).toContain(NOTE);
+    const first: any = await writeInChunks(items, 'CSV取込', fail(0), undefined, 100, index => `CSV ${index + 2}行目`, undefined, undefined, { appends: true }).catch(caught => caught);
+    expect(first.message).not.toContain('追加済みです');
+    const status: any = await writeInChunks(items, 'ステータス更新', fail(1), undefined, 100, index => `レコードID ${index + 1}`).catch(caught => caught);
+    expect(status.message).not.toContain('追加済みです');
+  });
+
+  it('CSV import and record copy add the note on failure and on cancel', async () => {
+    const csv = 'title\n' + Array.from({ length: 150 }, (_, i) => `件名${i}`).join('\n');
+    vi.mocked(apiPost).mockResolvedValueOnce({ ids: ['1'], revisions: ['1'] }).mockRejectedValueOnce(Object.assign(new Error('wrapped'), { original: { code: 'CB_VA01', message: '入力内容が正しくありません。', errors: { 'records[0].title.value': { messages: ['必須です。'] } } } }));
+    const failed: any = await runCsvImportBatchStandalone({ appId: '7', file: file(csv) }, status).catch(caught => caught);
+    expect(failed.message).toContain(NOTE);
+    // 中止（次の塊を送る前に止まる）でも同じ案内を出す
+    const { RunCancelledError } = await import('../../src/runControl');
+    vi.mocked(apiPost).mockReset().mockResolvedValueOnce({ ids: ['1'], revisions: ['1'] }).mockRejectedValueOnce(new RunCancelledError());
+    const cancelled: any = await runCsvImportBatchStandalone({ appId: '7', file: file(csv) }, status).catch(caught => caught);
+    expect(cancelled.cancelReport).toBe(true);
+    expect(cancelled.message).toContain(NOTE);
+    // コピー: コピー元レコードIDで示す
+    const { fetchRecordsByQuery } = await import('../../src/api');
+    vi.mocked(apiGet).mockResolvedValue({ properties: { title: { type: 'SINGLE_LINE_TEXT' } } });
+    vi.mocked(fetchRecordsByQuery).mockResolvedValue({ records: Array.from({ length: 120 }, (_, i) => ({ $id: { type: '__ID__', value: String(i + 1) }, title: { type: 'SINGLE_LINE_TEXT', value: `t${i}` } })), mode: 'keyset' } as any);
+    vi.mocked(apiPost).mockReset().mockResolvedValueOnce({}).mockRejectedValueOnce(rejection);
+    const copied: any = await runRecordCopyStandalone({ sourceAppId: '1', targetAppId: '2' }, status).catch(caught => caught);
+    expect(copied.message).toContain('確定済みの 100件（コピー元レコードID 1 〜 コピー元レコードID 100）は追加済みです。');
+  });
+});
+
 describe('field names in kintone record errors', () => {
   it('maps the field code (and the table of a field in a table) to a label through describeField and leaves the default unchanged', () => {
     const error = { errors: { 'records[1].amount.value': { messages: ['数字でなければなりません。'] }, 'records[0].table.value[0].value.qty.value': { messages: ['不正です。'] } } };

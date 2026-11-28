@@ -165,9 +165,27 @@ export interface BatchWriteFailure {
   checkBeforeRetry?: string;
   /** unconfirmed のとき、失敗チャンクに入っていたレコード（行）の呼び名。先頭と末尾（1 件ならその 1 つ）。「101～200件目」の位置だけでは何を確かめるか分からないため */
   chunkSpan?: { first: string; last: string };
+  /**
+   * レコードを新しく追加する書き込み（CSV取込・コピー）か。追加は冪等ではないため、確定済みの分があるまま同じ内容で再実行すると二重に追加される。
+   * true のとき、確定済みの分（doneSpan）を除いてから再実行するよう案内する。ステータス更新は対象を取り直すため付けない。
+   */
+  appends?: boolean;
+  /** appends のとき、確定済みのレコード（行）の呼び名。先頭と末尾（1 件ならその 1 つ） */
+  doneSpan?: { first: string; last: string };
 }
 
 const DEFAULT_CHECK_BEFORE_RETRY = '対象アプリのレコード件数';
+
+const spanText = (span: { first: string; last: string }) => (span.first === span.last ? span.first : `${span.first} 〜 ${span.last}`);
+
+/**
+ * 追加の書き込み（CSV取込・コピー）が途中で止まったとき（失敗・中止）の、再実行で二重に追加しないための案内。確定済みが 0 件なら空文字。
+ * 確定済みの分を除かずに同じ CSV・同じ条件で実行し直すと、確定済みの分が二重に登録される（自動では見分けられない）。
+ */
+export function describeAppendedBeforeStop(done: number, doneSpan?: { first: string; last: string }): string {
+  if (done <= 0) return '';
+  return `確定済みの ${done}件${doneSpan ? `（${spanText(doneSpan)}）` : ''}は追加済みです。同じ内容のまま再実行すると二重に追加されるため、確定済みの分を除いてから再実行してください。`;
+}
 
 /**
  * kintone のレコード登録・更新エラー（`errors: { "records[3].title.value": { messages } }`）から、
@@ -216,8 +234,9 @@ export function describeBatchWriteFailure(label: string, failure: BatchWriteFail
     `確定済み: ${failure.done}件 / 失敗チャンク: ${failure.from}～${failure.to}件目 / 未処理: ${remaining}件（全${failure.total}件）`,
     failure.unconfirmed ? `失敗チャンク（${failure.from}～${failure.to}件目）は、応答が届かなかったため、kintone に書き込まれたかどうか確認できません。再実行する前に、kintone 画面で${failure.checkBeforeRetry || DEFAULT_CHECK_BEFORE_RETRY}を確認してください。` : '',
     failure.unconfirmed && failure.chunkSpan
-      ? `この塊の ${failure.to - failure.from + 1}件: ${failure.chunkSpan.first === failure.chunkSpan.last ? failure.chunkSpan.first : `${failure.chunkSpan.first} 〜 ${failure.chunkSpan.last}`}`
+      ? `この塊の ${failure.to - failure.from + 1}件: ${spanText(failure.chunkSpan)}`
       : '',
+    failure.appends ? describeAppendedBeforeStop(failure.done, failure.doneSpan) : '',
     reason ? `原因: ${reason}` : '',
     ...(details.length ? ['エラーの詳細（このチャンクは全体が取り消されています）:', ...details] : [])
   ].filter(Boolean).join('\n');
@@ -226,6 +245,7 @@ export function describeBatchWriteFailure(label: string, failure: BatchWriteFail
 /**
  * 100 件ずつ順に書き込み、失敗時は確定件数付きのエラーにして再送出する。
  * @param checkBeforeRetry 応答が届かなかった塊があるとき、再実行の前に kintone 画面で確かめるもの（既定は「対象アプリのレコード件数」）
+ * @param options.appends レコードを新しく追加する書き込み（CSV取込・コピー）なら true。途中で止まったとき、確定済みの分を除いてから再実行するよう案内する
  * @returns 書き込んだ件数
  */
 export async function writeInChunks<T>(
@@ -236,7 +256,8 @@ export async function writeInChunks<T>(
   chunkSize: number = RECORDS_WRITE_CHUNK,
   describeItem?: (index: number) => string,
   describeField?: (code: string, tableCode?: string) => string,
-  checkBeforeRetry?: string
+  checkBeforeRetry?: string,
+  options: { appends?: boolean } = {}
 ): Promise<number> {
   const size = Math.max(1, Math.floor(chunkSize) || RECORDS_WRITE_CHUNK);
   let done = 0;
@@ -250,7 +271,9 @@ export async function writeInChunks<T>(
       // 「このチャンクは全体が取り消されています」と並べると、「書き込まれたかどうか確認できません」と食い違う。
       const details = unconfirmed ? [] : describeKintoneRecordErrors(error, i, describeItem, describeField);
       const chunkSpan = unconfirmed && describeItem ? { first: describeItem(i), last: describeItem(i + chunk.length - 1) } : undefined;
-      const wrapped = new Error(describeBatchWriteFailure(label, { done, from: i + 1, to: i + chunk.length, total: items.length, unconfirmed, checkBeforeRetry, chunkSpan }, error, details));
+      const appends = !!options.appends;
+      const doneSpan = appends && done > 0 && describeItem ? { first: describeItem(0), last: describeItem(done - 1) } : undefined;
+      const wrapped = new Error(describeBatchWriteFailure(label, { done, from: i + 1, to: i + chunk.length, total: items.length, unconfirmed, checkBeforeRetry, chunkSpan, ...(appends ? { appends, doneSpan } : {}) }, error, details));
       (wrapped as any).partial = { done, from: i + 1, to: i + chunk.length, total: items.length, ...(unconfirmed ? { unconfirmed } : {}) };
       (wrapped as any).original = error;
       // 画面（ステータス）に先頭の数件を出すための、全体での行番号・フィールド名つきの行（kintoneErrorDetail.ts の kintoneErrorDetailsOf）。
