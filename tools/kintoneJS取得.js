@@ -4343,6 +4343,12 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     <tbody>${rows.join("")}</tbody>
   </table>`;
   }
+  function originBaseRevision(origin, targetAppId, targetGuestId) {
+    if (!origin || !origin.preview || !origin.revision) return "";
+    const sameApp = canonicalAppId(String(origin.appId || "").trim()) === canonicalAppId(String(targetAppId || "").trim());
+    const sameGuest = String(origin.guestId || "").trim() === String(targetGuestId || "").trim();
+    return sameApp && sameGuest ? String(origin.revision) : "";
+  }
   function assertNumericAppAndGuestId(appId, guestId, appLabel = "アプリID") {
     if (!/^\d+$/.test(appId)) throw new Error(`${appLabel}は数値（半角数字）で入力してください`);
     if (guestId && !/^\d+$/.test(guestId)) throw new Error("ゲストスペースIDは半角数字で入力してください");
@@ -5738,7 +5744,7 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     exportBtn.addEventListener("click", () => liteRun(panel, "JSON 保存中…", async () => {
       runExportJsConfigStandalone(jsonTa.value, jsonOrigin?.appId || "", (m, e) => panel.setStatus(m, e ? "err" : "busy"));
     }));
-    const baseRevision = () => jsonOrigin && jsonOrigin.preview && jsonOrigin.revision && jsonOrigin.appId === tgtApp.value.trim() && jsonOrigin.guestId === tgtGuest.value.trim() ? jsonOrigin.revision : "";
+    const baseRevision = () => originBaseRevision(jsonOrigin, tgtApp.value.trim(), tgtGuest.value.trim());
     applyBtn.addEventListener("click", () => liteRun(panel, "反映先のプレビューへ反映中…", async () => {
       const base = baseRevision();
       const applied = await runApplyJsConfigStandalone(

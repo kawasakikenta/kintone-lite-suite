@@ -13,7 +13,8 @@ import {
   runApplyJsConfigStandalone,
   runExportJsConfigStandalone,
   runFetchJsConfigStandalone,
-  runBatchJsConfigDownloadStandalone
+  runBatchJsConfigDownloadStandalone,
+  originBaseRevision
 } from '../tabs/jsconfig-standalone.js';
 import {
   createLitePanel,
@@ -238,8 +239,8 @@ export function mountJsconfigLitePanel() {
   }));
 
   // 反映先のプレビューから取得した JSON なら、取得時の revision を競合検出の基準にする。
-  const baseRevision = (): string =>
-    jsonOrigin && jsonOrigin.preview && jsonOrigin.revision && jsonOrigin.appId === tgtApp.value.trim() && jsonOrigin.guestId === tgtGuest.value.trim() ? jsonOrigin.revision : '';
+  // 「7」と「07」は同じアプリとして比べる（originBaseRevision）
+  const baseRevision = (): string => originBaseRevision(jsonOrigin, tgtApp.value.trim(), tgtGuest.value.trim());
 
   applyBtn.addEventListener('click', () => liteRun(panel, '反映先のプレビューへ反映中…', async () => {
     const base = baseRevision();
