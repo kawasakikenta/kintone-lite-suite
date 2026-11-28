@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiGet, apiPut } from '../../src/api';
-import { kusConfirm } from '../../src/utils';
+import { downloadBlob, kusConfirm } from '../../src/utils';
 import { runApplyJsConfigStandalone } from '../../src/tabs/jsconfig-standalone';
 
 vi.mock('../../src/api', async original => ({
@@ -8,9 +8,15 @@ vi.mock('../../src/api', async original => ({
   apiGet: vi.fn(),
   apiPut: vi.fn()
 }));
-vi.mock('../../src/utils', async original => ({ ...await original<typeof import('../../src/utils')>(), kusConfirm: vi.fn() }));
+// 反映前の保存はブラウザのダウンロード（downloadBlob）で保存する。単体テストでは呼び出しを記録するだけにする。
+vi.mock('../../src/utils', async original => ({ ...await original<typeof import('../../src/utils')>(), kusConfirm: vi.fn(), downloadBlob: vi.fn() }));
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  // 反映前の保存のために、反映先の FILE 形式のファイル（old.js）の本体を取得する
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['console.log("old");'], { type: 'text/javascript' }), { status: 200 })));
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('JS/CSS apply revision guard', () => {
   it('stops before PUT when the current customize settings have no revision', async () => {
@@ -45,6 +51,10 @@ describe('JS/CSS apply revision guard', () => {
     expect(text).toContain('外れる現在の設定: 2件');
     // 1 回だけ送る（応答が届かなかったときに送り直すかは、読み直して決める。settingsWrite.ts）
     expect(apiPut).toHaveBeenCalledWith('/k/guest/2/v1/preview', '/app/customize.json', expect.objectContaining({ app: '5', revision: '7' }), 1);
+    // 反映前の設定を、書き込みより前に 1 回保存する
+    expect(text).toContain('反映前の設定を保存します: JS_CSS設定_反映前_guest2_app5_プレビュー_');
+    expect(downloadBlob).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(downloadBlob).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(apiPut).mock.invocationCallOrder[0]);
   });
 
   it('does not PUT when the confirmation is cancelled', async () => {
@@ -52,6 +62,8 @@ describe('JS/CSS apply revision guard', () => {
     vi.mocked(kusConfirm).mockReturnValue(false);
     await runApplyJsConfigStandalone({ targetAppId: '5', jsonText: json }, vi.fn(), vi.fn());
     expect(apiPut).not.toHaveBeenCalled();
+    // 書き込まないときは、反映前の設定も保存しない
+    expect(downloadBlob).not.toHaveBeenCalled();
   });
 
   it('reports a revision conflict from the PUT instead of overwriting', async () => {

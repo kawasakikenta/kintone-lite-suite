@@ -264,6 +264,7 @@
 
   // src/constants.ts
   var TOOL_ID = "kintone-unified-suite-v2";
+  var CUSTOMIZE_BODY_SENSITIVE_NOTE = "JS/CSSファイルの本文を含みます（API トークンなどが書かれている場合があります）";
   function resolveDefaultAppId() {
     try {
       if (typeof kintone !== "undefined" && kintone?.app?.getId) {
@@ -996,6 +997,14 @@
     const text = String(value || "").trim();
     const cleaned = text.replace(/[\\/:*?"<>|]/g, " ").replace(UNSAFE_FILENAME_CHARS, " ").replace(/\s+/g, " ").trim();
     return cleaned || fallback;
+  }
+  function buildAppFilenameLabel(appId, appName) {
+    const id = String(appId || "").trim();
+    const name = String(appName || "").trim();
+    if (name && id) return `${sanitizeFilenamePart(name)}(app${sanitizeFilenamePart(id)})`;
+    if (name) return sanitizeFilenamePart(name);
+    if (id) return `app${sanitizeFilenamePart(id)}`;
+    return "";
   }
   function buildExportFilename(baseLabel, ext, options = {}) {
     const normalizedExt = String(ext || "").replace(/^\./, "").trim() || "txt";
@@ -3646,94 +3655,6 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     return { refresh, show };
   }
 
-  // src/settingsWrite.ts
-  var DEFAULT_ATTEMPTS = 3;
-  var RETRY_BASE_DELAY_MS = 500;
-  var RETRY_MAX_DELAY_MS = 3e3;
-  var KINTONE_ERROR_CODE = /^[A-Z][A-Z0-9]*_[A-Z]{2}\d{2}$/;
-  function isKintoneRejection(error) {
-    for (let current = error, depth = 0; current && typeof current === "object" && depth < 5; current = current.original, depth++) {
-      if (KINTONE_ERROR_CODE.test(String(current.code ?? ""))) return true;
-    }
-    return false;
-  }
-  function isTransientWriteFailure(method, error) {
-    for (let current = error, depth = 0; current && depth < 5; current = current.original, depth++) {
-      if (isRetriableMutation(method, current)) return true;
-    }
-    return false;
-  }
-  var SettingsWriteUnconfirmedError = class extends Error {
-    constructor(message, sentRevision, currentRevision, cause) {
-      super(message);
-      this.sentRevision = sentRevision;
-      this.currentRevision = currentRevision;
-      this.cause = cause;
-      __publicField(this, "writeUnconfirmed", true);
-      /** プレビュー反映の書き込みの連鎖を止める（次の書き込みに使う revision を決められない） */
-      __publicField(this, "stopReflection", true);
-      this.name = "SettingsWriteUnconfirmedError";
-    }
-  };
-  function isSettingsWriteUnconfirmed(error) {
-    for (let current = error, depth = 0; current && typeof current === "object" && depth < 5; current = current.original, depth++) {
-      if (current.writeUnconfirmed === true) return true;
-    }
-    return false;
-  }
-  var firstLine = (error) => String(error?.message ?? error ?? "").split("\n").map((line) => line.trim()).find(Boolean) || "不明なエラー";
-  async function writeSettingsWithRevision(method, prefix, path, body, options) {
-    assertAllowsMutatingRestCall(prefix, path, method);
-    const send = () => (method === "POST" ? apiPost : apiPut)(prefix, path, body, 1);
-    const sent = String(body?.revision ?? "");
-    if (!/^\d+$/.test(sent)) return send();
-    const attempts = Math.max(1, Number.isFinite(options.attempts) ? Number(options.attempts) : DEFAULT_ATTEMPTS);
-    const readRevision = options.readRevision || (async () => pickRevision(await apiGet(prefix, path, { app: body.app })));
-    const { subject, howToCheck } = options;
-    const unconfirmed = (detail, current, cause) => new SettingsWriteUnconfirmedError(
-      `${subject}の書き込みは、${detail}反映されたか分かりません。${howToCheck}${cause ? `
-（原因: ${firstLine(cause)}）` : ""}`,
-      sent,
-      current,
-      cause
-    );
-    let resent = false;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await send();
-      } catch (error) {
-        if (isRunCancelledError(error)) throw error;
-        if (isKintoneRejection(error)) {
-          if (resent && isRevisionConflictError(error)) {
-            throw unconfirmed(`応答が届かなかったため送り直したところ、その間に設定の更新番号（revision）が ${sent} から進んでいました。先に送った分が遅れて反映されたか、ほかの更新が入ったかのどちらかで、`, "", null);
-          }
-          throw error;
-        }
-        let current = "";
-        try {
-          current = await readRevision();
-        } catch (readError) {
-          if (isRunCancelledError(readError)) throw unconfirmed("応答が届かず、確かめる前に中止したため、", "", error);
-          throw unconfirmed(`応答が届かず、反映先の設定も読み取れなかったため（${firstLine(readError)}）、`, "", error);
-        }
-        if (!/^\d+$/.test(current)) throw unconfirmed("応答が届かず、反映先の設定の更新番号（revision）も確かめられなかったため、", "", error);
-        if (current !== sent) {
-          throw unconfirmed(`応答が届かなかったため、設定の更新番号（revision）を読み直したところ ${sent} から ${current} に進んでいました。この書き込みが反映されたか、ほかの更新が入ったかのどちらかで、`, current, error);
-        }
-        if (attempt + 1 < attempts && isTransientWriteFailure(method, error)) {
-          await sleepUnlessCancelled(computeRetryDelayMs(attempt, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS));
-          resent = true;
-          continue;
-        }
-        if (error && typeof error === "object" && typeof error.message === "string") {
-          error.message += `
-反映先の設定の更新番号（revision）は ${sent} のままで、この書き込みは反映されていません。`;
-        }
-        throw error;
-      }
-    }
-  }
-
   // src/reflect/customizeFiles.ts
   function customizeSlotKey(platform, kind, fileKey) {
     return `${platform}/${kind}/${fileKey}`;
@@ -3755,6 +3676,11 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       }
     }
     return entries;
+  }
+  function bytesToBase64(bytes) {
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 32768) binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(offset, offset + 32768)));
+    return btoa(binary);
   }
   function base64ToBytes(base64) {
     const binary = atob(base64);
@@ -3869,6 +3795,36 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       resolution.files[slot] = reused ? { status: "reuse", targetFileKey: reused.fileKey, hash: body.hash, byteSize: body.blob.size } : { status: "upload", hash: body.hash, byteSize: body.blob.size, contentType: body.blob.type || String(entry.item.file?.contentType || "") || guessContentType(entry.name) };
     }
     return resolution;
+  }
+  async function embedCustomizeFileContents(section, opts) {
+    const download = async (guestId, fileKey) => opts.cached?.get(fileKey) || (opts.download || downloadCustomizeFile)(guestId, fileKey);
+    const copy = deepClone(section);
+    const entries = listFileEntries(copy);
+    const results = /* @__PURE__ */ new Map();
+    const unique = /* @__PURE__ */ new Map();
+    for (const entry of entries) if (!unique.has(entry.fileKey)) unique.set(entry.fileKey, entry);
+    await pool([...unique.values()], async (entry) => {
+      try {
+        const blob = await download(opts.guestId, entry.fileKey);
+        results.set(entry.fileKey, { content: { base64: bytesToBase64(await blobBytes(blob)), contentType: blob.type || String(entry.item.file?.contentType || "") || guessContentType(entry.name), byteSize: blob.size } });
+      } catch (error) {
+        if (isRunCancelledError(error)) throw error;
+        results.set(entry.fileKey, { reason: messageOf(error) });
+      }
+    });
+    const unavailable = [], reported = /* @__PURE__ */ new Set();
+    for (const entry of entries) {
+      const result = results.get(entry.fileKey);
+      if ("content" in result) entry.item.file._content = { ...result.content };
+      else {
+        entry.item.file._contentUnavailable = result.reason;
+        if (!reported.has(entry.fileKey)) {
+          reported.add(entry.fileKey);
+          unavailable.push({ fileKey: entry.fileKey, name: entry.name || entry.fileKey, reason: result.reason });
+        }
+      }
+    }
+    return { section: copy, unavailable };
   }
 
   // src/archive/crc32.ts
@@ -4211,6 +4167,288 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     }
   };
 
+  // src/tabs/jsconfig-backup.ts
+  var JS_CONFIG_BACKUP_KIND = "kintone-jsconfig-backup";
+  var JS_CONFIG_BACKUP_SET_KIND = "kintone-jsconfig-backup-set";
+  var JS_CONFIG_BACKUP_NOTICE = "取扱注意: JS/CSSファイルの本文を含みます（API トークンなどが書かれている場合があります）。共有する前に内容を確認してください";
+  var PLATFORMS2 = ["desktop", "mobile"];
+  var KINDS2 = ["js", "css"];
+  function jsConfigBackupSlotLabel(platform, kind) {
+    return `${platform === "desktop" ? "PC" : "モバイル"} ${String(kind).toUpperCase()}`;
+  }
+  function jsConfigBackupTargetLabel(target) {
+    return `App ${target.appId}${target.appName ? `（${target.appName}）` : ""}${target.guestId ? ` / ゲストスペース ${target.guestId}` : ""}`;
+  }
+  function jsConfigBackupRestoreGuide(target) {
+    return `戻し方: このファイルを「JSONの読込・整形・保存」の「ファイル読込」で読み込み、「反映先プレビューへ反映」で App ${target.appId}${target.guestId ? `（ゲストスペース ${target.guestId}）` : " "}へ反映します。ファイルの本体を含むため、取得元のアプリが分からなくても戻せます。`;
+  }
+  var JS_CONFIG_BACKUP_SET_RESTORE_GUIDE = "戻し方: ZIP を展開し、戻したい反映先の JSON を「JSONの読込・整形・保存」の「ファイル読込」で読み込んで、「反映先プレビューへ反映」でその反映先へ反映します。";
+  var pad = (n) => String(n).padStart(2, "0");
+  function stampOf(date) {
+    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+  }
+  function localDateTime(date) {
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
+  function targetFileLabel(target) {
+    return `${target.guestId ? `guest${target.guestId}_` : ""}${buildAppFilenameLabel(target.appId, target.appName)}`;
+  }
+  function jsConfigBackupFileName(target, savedAt) {
+    return buildExportFilename("JS_CSS設定_反映前", "json", { appLabel: targetFileLabel(target), suffix: "プレビュー", timestamp: stampOf(savedAt) });
+  }
+  function jsConfigBackupZipName(targets, savedAt) {
+    const first = targets[0] ? targetFileLabel(targets[0]) : "";
+    const label = targets.length > 1 ? `${first}ほか${targets.length - 1}件` : first;
+    return buildExportFilename("JS_CSS設定_反映前", "zip", { appLabel: label, suffix: "プレビュー", timestamp: stampOf(savedAt) });
+  }
+  function listEntries(section) {
+    const entries = [];
+    for (const platform of PLATFORMS2) for (const kind of KINDS2) {
+      const list = section?.[platform]?.[kind];
+      if (Array.isArray(list)) for (const item of list) entries.push({ platform, kind, item });
+    }
+    return entries;
+  }
+  var isFileEntry = (item) => String(item?.type || "").toUpperCase() === "FILE" && typeof item?.file?.fileKey === "string" && item.file.fileKey !== "";
+  async function buildJsConfigBackup(current, target, opts = {}) {
+    const savedAt = opts.savedAt || /* @__PURE__ */ new Date();
+    const base = current && typeof current === "object" && !Array.isArray(current) ? current : {};
+    const embedded = await embedCustomizeFileContents(base, { guestId: target.guestId, cached: opts.cached, download: opts.download });
+    const section = embedded.section;
+    const entries = listEntries(section);
+    const files = entries.filter((entry) => isFileEntry(entry.item));
+    const counts = {
+      entries: entries.length,
+      files: files.length,
+      savedFiles: files.filter((entry) => entry.item.file._content && typeof entry.item.file._content === "object").length,
+      urls: entries.filter((entry) => String(entry.item?.type || "").toUpperCase() === "URL").length
+    };
+    const kept = opts.keptFileKeys || /* @__PURE__ */ new Set();
+    const unavailable = embedded.unavailable.map((item) => ({
+      name: item.name,
+      slots: files.filter((entry) => entry.item.file.fileKey === item.fileKey).map((entry) => jsConfigBackupSlotLabel(entry.platform, entry.kind)),
+      reason: item.reason,
+      removedByApply: !kept.has(item.fileKey)
+    }));
+    const revision = String(base.revision ?? "");
+    const meta = {
+      kind: JS_CONFIG_BACKUP_KIND,
+      version: 1,
+      savedAt: savedAt.toISOString(),
+      target: { appId: target.appId, guestId: target.guestId, appName: target.appName || "", environment: "preview" },
+      revision,
+      counts,
+      unavailableFiles: unavailable,
+      notice: JS_CONFIG_BACKUP_NOTICE,
+      howToRestore: jsConfigBackupRestoreGuide(target)
+    };
+    let text;
+    try {
+      text = JSON.stringify({ _backup: meta, ...section }, null, 2);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      const bytes = files.reduce((sum, entry) => sum + Number(entry.item.file._content?.byteSize || 0), 0);
+      throw new Error(`反映前の設定が大きすぎて 1 つの JSON にできないため、反映を中止しました。まだ書き込んでいません（ファイルの本体 合計 ${formatJsConfigBackupSize(bytes)}）。`);
+    }
+    return {
+      target,
+      revision,
+      savedAt: meta.savedAt,
+      fileName: jsConfigBackupFileName(target, savedAt),
+      blob: new Blob([text], { type: "application/json" }),
+      counts,
+      unavailable
+    };
+  }
+  function readJsConfigBackupMeta(parsed) {
+    const meta = parsed && typeof parsed === "object" ? parsed._backup : null;
+    if (!meta || typeof meta !== "object" || meta.kind !== JS_CONFIG_BACKUP_KIND) return null;
+    if (!meta.target || typeof meta.target !== "object" || !/^\d+$/.test(String(meta.target.appId || ""))) return null;
+    return meta;
+  }
+  function formatJsConfigBackupTime(iso) {
+    const date = new Date(String(iso || ""));
+    return Number.isNaN(date.getTime()) ? "" : localDateTime(date);
+  }
+  function formatJsConfigBackupSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  }
+  function describeIncompleteJsConfigBackups(backups) {
+    const incomplete = backups.filter((backup) => backup.unavailable.length);
+    const total = incomplete.reduce((sum, backup) => sum + backup.unavailable.length, 0);
+    const removed = incomplete.reduce((sum, backup) => sum + backup.unavailable.filter((item) => item.removedByApply).length, 0);
+    const multi = backups.length > 1;
+    const lines = [];
+    for (const backup of incomplete) {
+      if (multi) lines.push(`${jsConfigBackupTargetLabel(backup.target)}:`);
+      for (const item of backup.unavailable) {
+        lines.push(`${multi ? "  " : ""}・${item.slots.join("・") || "JS/CSS"}: ${item.name}（${item.reason}）: ${item.removedByApply ? "この反映で外れるため、反映後は取り出せなくなります" : "反映後も反映先に残ります"}`);
+      }
+    }
+    return [
+      `反映前の設定を保存するために、JS/CSS ファイル ${total}件の本体を取得しようとしましたが、取得できませんでした${multi ? `（${incomplete.length}件の反映先）` : ""}。`,
+      summarizeList(lines, 30),
+      removed ? `この反映で外れる ${removed}件は、保存したファイルからも戻せません（名前だけを保存します）。` : "保存するファイルには、このファイルの名前だけが入ります（本体は入りません）。",
+      "時間をおいて実行し直すと取得できることがあります。",
+      "それでも反映しますか？（「キャンセル」を選ぶと、保存も書き込みもせずに止めます）"
+    ].join("\n");
+  }
+  function describeJsConfigBackupLine(backup) {
+    const c = backup.counts;
+    const missing = backup.unavailable.length ? `。本体を取得できなかった ${backup.unavailable.length}件は名前だけを保存します` : "";
+    return `反映前の設定を保存します: ${backup.fileName}（反映先の今の JS/CSS ${c.entries}件・FILE ${c.savedFiles}件の本体を含む・${formatJsConfigBackupSize(backup.blob.size)}${missing}）`;
+  }
+  function describeJsConfigBackupSetLine(backups, zipName) {
+    const files = backups.reduce((sum, backup) => sum + backup.counts.savedFiles, 0);
+    const missing = backups.reduce((sum, backup) => sum + backup.unavailable.length, 0);
+    const bytes = backups.reduce((sum, backup) => sum + backup.blob.size, 0);
+    return `反映前の設定を保存します: ${zipName}（${backups.length}件の反映先の今の設定を反映先ごとの JSON にして ZIP 1 つにまとめます。FILE ${files}件の本体を含む・圧縮前 ${formatJsConfigBackupSize(bytes)}${missing ? `。本体を取得できなかった ${missing}件は名前だけを保存します` : ""}）`;
+  }
+  function buildJsConfigBackupIndexMarkdown(manifest) {
+    const cell = (v) => String(v ?? "-").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\[/g, "\\[").replace(/</g, "&lt;").replace(/\r?\n/g, " ");
+    const savedAt = formatJsConfigBackupTime(manifest.savedAt) || manifest.savedAt;
+    const label = (t) => `App ${t.appId}${t.appName ? ` ${t.appName}` : ""}`;
+    const lines = [
+      "# JS/CSS 設定 反映前の保存",
+      "",
+      `- 保存日時: ${savedAt}`,
+      `- 反映先: ${manifest.targetCount}件（いずれもプレビュー）`,
+      `- ${manifest.notice}`,
+      `- ${manifest.howToRestore}`,
+      "",
+      "## 反映先ごとの保存",
+      "",
+      "| 反映先 | ゲストスペースID | revision | JS/CSS の件数 | FILE（本体を保存 / 全体） | 取得できなかったファイル | 保存したファイル |",
+      "| --- | --- | --- | --- | --- | --- | --- |"
+    ];
+    for (const t of manifest.targets) {
+      lines.push(`| ${cell(label(t))} | ${cell(t.guestId || "-")} | ${cell(t.revision || "-")} | ${t.counts.entries} | ${t.counts.savedFiles} / ${t.counts.files} | ${t.unavailableFiles.length} | ${cell(t.entry)} |`);
+    }
+    const missing = manifest.targets.flatMap((t) => t.unavailableFiles.map((item) => ({ t, item })));
+    if (missing.length) {
+      lines.push("", "## 本体を取得できなかったファイル", "", "名前だけを保存しています。この反映で外れるファイルは、このZIPからは戻せません。", "", "| 反映先 | 枠 | ファイル名 | 理由 | この反映で |", "| --- | --- | --- | --- | --- |");
+      for (const { t, item } of missing) {
+        lines.push(`| ${cell(label(t))} | ${cell(item.slots.join("・") || "-")} | ${cell(item.name)} | ${cell(item.reason)} | ${item.removedByApply ? "外れる" : "残る"} |`);
+      }
+    }
+    return lines.join("\n") + "\n";
+  }
+  async function buildJsConfigBackupZip(backups, opts) {
+    const used = /* @__PURE__ */ new Set();
+    const targets = backups.map((backup) => {
+      let entry = backup.fileName;
+      for (let n = 2; used.has(entry.toLowerCase()); n++) entry = backup.fileName.replace(/\.json$/, `_${n}.json`);
+      used.add(entry.toLowerCase());
+      return { entry, appId: backup.target.appId, guestId: backup.target.guestId, appName: backup.target.appName || "", revision: backup.revision, counts: backup.counts, unavailableFiles: backup.unavailable };
+    });
+    const manifest = {
+      kind: JS_CONFIG_BACKUP_SET_KIND,
+      version: 1,
+      savedAt: opts.savedAt.toISOString(),
+      environment: "preview",
+      notice: JS_CONFIG_BACKUP_NOTICE,
+      howToRestore: JS_CONFIG_BACKUP_SET_RESTORE_GUIDE,
+      targetCount: backups.length,
+      targets
+    };
+    const zip = new LiteZip();
+    zip.file("INDEX.md", buildJsConfigBackupIndexMarkdown(manifest));
+    zip.file("manifest.json", JSON.stringify(manifest, null, 2));
+    backups.forEach((backup, index) => zip.file(targets[index].entry, backup.blob));
+    const blob = await zip.generateAsync({ type: "blob" });
+    return { fileName: opts.fileName || jsConfigBackupZipName(backups.map((backup) => backup.target), opts.savedAt), blob, manifest };
+  }
+
+  // src/settingsWrite.ts
+  var DEFAULT_ATTEMPTS = 3;
+  var RETRY_BASE_DELAY_MS = 500;
+  var RETRY_MAX_DELAY_MS = 3e3;
+  var KINTONE_ERROR_CODE = /^[A-Z][A-Z0-9]*_[A-Z]{2}\d{2}$/;
+  function isKintoneRejection(error) {
+    for (let current = error, depth = 0; current && typeof current === "object" && depth < 5; current = current.original, depth++) {
+      if (KINTONE_ERROR_CODE.test(String(current.code ?? ""))) return true;
+    }
+    return false;
+  }
+  function isTransientWriteFailure(method, error) {
+    for (let current = error, depth = 0; current && depth < 5; current = current.original, depth++) {
+      if (isRetriableMutation(method, current)) return true;
+    }
+    return false;
+  }
+  var SettingsWriteUnconfirmedError = class extends Error {
+    constructor(message, sentRevision, currentRevision, cause) {
+      super(message);
+      this.sentRevision = sentRevision;
+      this.currentRevision = currentRevision;
+      this.cause = cause;
+      __publicField(this, "writeUnconfirmed", true);
+      /** プレビュー反映の書き込みの連鎖を止める（次の書き込みに使う revision を決められない） */
+      __publicField(this, "stopReflection", true);
+      this.name = "SettingsWriteUnconfirmedError";
+    }
+  };
+  function isSettingsWriteUnconfirmed(error) {
+    for (let current = error, depth = 0; current && typeof current === "object" && depth < 5; current = current.original, depth++) {
+      if (current.writeUnconfirmed === true) return true;
+    }
+    return false;
+  }
+  var firstLine = (error) => String(error?.message ?? error ?? "").split("\n").map((line) => line.trim()).find(Boolean) || "不明なエラー";
+  async function writeSettingsWithRevision(method, prefix, path, body, options) {
+    assertAllowsMutatingRestCall(prefix, path, method);
+    const send = () => (method === "POST" ? apiPost : apiPut)(prefix, path, body, 1);
+    const sent = String(body?.revision ?? "");
+    if (!/^\d+$/.test(sent)) return send();
+    const attempts = Math.max(1, Number.isFinite(options.attempts) ? Number(options.attempts) : DEFAULT_ATTEMPTS);
+    const readRevision = options.readRevision || (async () => pickRevision(await apiGet(prefix, path, { app: body.app })));
+    const { subject, howToCheck } = options;
+    const unconfirmed = (detail, current, cause) => new SettingsWriteUnconfirmedError(
+      `${subject}の書き込みは、${detail}反映されたか分かりません。${howToCheck}${cause ? `
+（原因: ${firstLine(cause)}）` : ""}`,
+      sent,
+      current,
+      cause
+    );
+    let resent = false;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await send();
+      } catch (error) {
+        if (isRunCancelledError(error)) throw error;
+        if (isKintoneRejection(error)) {
+          if (resent && isRevisionConflictError(error)) {
+            throw unconfirmed(`応答が届かなかったため送り直したところ、その間に設定の更新番号（revision）が ${sent} から進んでいました。先に送った分が遅れて反映されたか、ほかの更新が入ったかのどちらかで、`, "", null);
+          }
+          throw error;
+        }
+        let current = "";
+        try {
+          current = await readRevision();
+        } catch (readError) {
+          if (isRunCancelledError(readError)) throw unconfirmed("応答が届かず、確かめる前に中止したため、", "", error);
+          throw unconfirmed(`応答が届かず、反映先の設定も読み取れなかったため（${firstLine(readError)}）、`, "", error);
+        }
+        if (!/^\d+$/.test(current)) throw unconfirmed("応答が届かず、反映先の設定の更新番号（revision）も確かめられなかったため、", "", error);
+        if (current !== sent) {
+          throw unconfirmed(`応答が届かなかったため、設定の更新番号（revision）を読み直したところ ${sent} から ${current} に進んでいました。この書き込みが反映されたか、ほかの更新が入ったかのどちらかで、`, current, error);
+        }
+        if (attempt + 1 < attempts && isTransientWriteFailure(method, error)) {
+          await sleepUnlessCancelled(computeRetryDelayMs(attempt, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS));
+          resent = true;
+          continue;
+        }
+        if (error && typeof error === "object" && typeof error.message === "string") {
+          error.message += `
+反映先の設定の更新番号（revision）は ${sent} のままで、この書き込みは反映されていません。`;
+        }
+        throw error;
+      }
+    }
+  }
+
   // src/jszipLoader.ts
   function loadJSZipLite() {
     return Promise.resolve(LiteZip);
@@ -4452,7 +4690,7 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
             fileKey: resource.file.fileKey,
             name: typeof file.name === "string" ? file.name : "",
             contentType: typeof file.contentType === "string" ? file.contentType : "",
-            ...embedded && typeof embedded === "object" && typeof embedded.base64 === "string" ? { embedded: { base64: embedded.base64, contentType: typeof embedded.contentType === "string" ? embedded.contentType : "" } } : {}
+            ...embedded && typeof embedded === "object" && typeof embedded.base64 === "string" ? { embedded: { base64: embedded.base64, contentType: typeof embedded.contentType === "string" ? embedded.contentType : "" } } : typeof file._contentUnavailable === "string" && file._contentUnavailable ? { embeddedUnavailable: file._contentUnavailable } : {}
           });
         });
       }
@@ -4481,7 +4719,7 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       removed
     };
   }
-  function buildJsConfigApplyConfirmText(targetAppId, targetGuestId, plan, current, filePlan, source) {
+  function buildJsConfigApplyConfirmText(targetAppId, targetGuestId, plan, current, filePlan, source, backup) {
     const c = plan.counts;
     const nextTotal = c.desktopJs + c.desktopCss + c.mobileJs + c.mobileCss;
     const nowTotal = current ? current.desktopJs + current.desktopCss + current.mobileJs + current.mobileCss : 0;
@@ -4494,6 +4732,7 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       current ? `この反映で外れる現在の設定: ${current.removed}件${current.removed && nowTotal && !nextTotal ? "（すべて外れます）" : ""}` : "",
       plan.dropped ? `type/url/fileKey が不足している ${plan.dropped}件は送信しません。` : "",
       ...c.file ? describeJsConfigFilePlan(filePlan, source ?? null) : [],
+      backup ? describeJsConfigBackupLine(backup) : "",
       "本番には反映されません（管理画面から手動デプロイ）。実行しますか？"
     ].filter(Boolean).join("\n");
   }
@@ -4583,6 +4822,9 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
         result.items.push({ ...item, action: "upload", size: state3.byteSize });
         const blob = resolution.blobs.get(file.fileKey);
         if (blob) result.blobs.set(file.fileKey, blob);
+      } else if (state3?.status === "unavailable" && state3.reason === UNKNOWN_ORIGIN_REASON && file.embeddedUnavailable) {
+        otherProblems++;
+        result.problems.push(`${where}: 保存したときに本体を取得できなかったため、ファイルの本体がありません（${file.embeddedUnavailable}）。`);
       } else if (state3?.status === "unavailable" && state3.reason === UNKNOWN_ORIGIN_REASON) {
         unknownOrigin++;
         result.problems.push(`${where}: 取得元のアプリが分かりません。`);
@@ -4594,7 +4836,36 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     }
     result.onlyUnknownOrigin = unknownOrigin > 0 && otherProblems === 0;
     result.targetUnavailable = resolution.targetUnavailable.map((item) => `「${item.name}」（${item.reason}）`);
+    if (resolution.targetBlobs.size) result.targetBlobs = resolution.targetBlobs;
     return result;
+  }
+  function keptTargetFileKeys(filePlan) {
+    const keys = /* @__PURE__ */ new Set();
+    for (const item of filePlan?.items || []) {
+      if (item.action === "keep") keys.add(item.sourceFileKey);
+      else if (item.action === "reuse" && item.targetFileKey) keys.add(item.targetFileKey);
+    }
+    return keys;
+  }
+  function saveJsConfigBackupFile(save, fileName, blob) {
+    try {
+      (save || downloadBlob)(fileName, blob);
+    } catch (error) {
+      throw new Error(`反映前の設定を保存できないため、反映を中止しました。まだ書き込んでいません（${firstLine2(error)}）。`);
+    }
+  }
+  function acceptIncompleteJsConfigBackups(backups, p) {
+    if (!backups.some((backup) => backup.unavailable.length)) return true;
+    if (p.skipConfirm) return !!p.allowIncompleteBackup;
+    return kusConfirm(describeIncompleteJsConfigBackups(backups));
+  }
+  function withJsConfigBackupNote(error, lines) {
+    if (!error || typeof error !== "object" || isRunCancelledError(error)) return error;
+    try {
+      error.message = [String(error.message ?? ""), ...lines].join("\n");
+    } catch {
+    }
+    return error;
   }
   function formatJsConfigFileProblems(filePlan, targetLabel) {
     const count = filePlan.problems.length;
@@ -4669,36 +4940,61 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       if (filePlan.problems.length) throw new Error(formatJsConfigFileProblems(filePlan));
     }
     const currentSummary = summarizeJsConfigCurrent(current, plan, filePlan);
-    if (!p.skipConfirm && !kusConfirm(buildJsConfigApplyConfirmText(targetAppId, guestId, plan, currentSummary, filePlan, fileSource))) {
+    const backupTarget = { appId: targetAppId, guestId };
+    if (collectJsConfigFileKeys(current).length) setStatus("反映前の設定を保存するため、反映先の JS/CSS ファイルを取得中...");
+    const backup = await buildJsConfigBackup(current, backupTarget, { cached: filePlan?.targetBlobs, keptFileKeys: keptTargetFileKeys(filePlan) });
+    if (filePlan) delete filePlan.targetBlobs;
+    if (!acceptIncompleteJsConfigBackups([backup], p)) {
+      setStatus("JS/CSS設定反映をキャンセルしました（反映前の設定を保存できないファイルがあるため、保存も書き込みもしていません）");
+      return;
+    }
+    if (!p.skipConfirm && !kusConfirm(buildJsConfigApplyConfirmText(targetAppId, guestId, plan, currentSummary, filePlan, fileSource, backup))) {
       setStatus("JS/CSS設定反映をキャンセルしました");
       return;
     }
+    throwIfCancelled();
+    saveJsConfigBackupFile(p.saveBackup, backup.fileName, backup.blob);
+    const backupLines = [
+      `反映前の設定を保存しました: ${backup.fileName}（JS/CSS ${backup.counts.entries}件・FILE ${backup.counts.savedFiles}件の本体を含む）`,
+      ...backup.unavailable.length ? [`本体を取得できなかった ${backup.unavailable.length}件は名前だけを保存しました: ${backup.unavailable.map((item) => `${item.name}（${item.reason}）`).join("、")}`] : [],
+      jsConfigBackupRestoreGuide(backupTarget),
+      JS_CONFIG_BACKUP_NOTICE
+    ];
     let payload = plan.payload;
-    if (filePlan) {
-      const uploaded = /* @__PURE__ */ new Map();
-      const uploadCount = filePlan.items.filter((item) => item.action === "upload").length;
-      if (uploadCount) setStatus(`JS/CSSファイルを反映先へアップロード中...（${uploadCount}件）`);
-      try {
-        await uploadJsConfigFiles(filePlan, guestId, uploaded);
-      } catch (e) {
-        if (isRunCancelledError(e)) {
-          if (uploaded.size) setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc(`アップロードの途中で中止しました。反映先の設定は書き込んでいません。アップロード済みの ${uploaded.size}件は使われずに残りますが、設定には影響しません。`)}</pre>`);
-          throw e;
-        }
-        throw new Error(`${e?.message || String(e)}反映先の設定は書き込んでいません。${uploaded.size ? `
-アップロード済みの ${uploaded.size}件は使われずに残りますが、設定には影響しません。` : ""}`);
-      }
-      payload = jsConfigPayloadWithFiles(plan.payload, filePlan, uploaded);
-    }
-    const body = { app: targetAppId, ...payload };
-    if (plan.scope) body.scope = plan.scope;
-    if (revision) body.revision = revision;
-    setStatus("JS/CSS設定を反映中...");
     let res;
+    const uploaded = /* @__PURE__ */ new Map();
     try {
-      res = await writeSettingsWithRevision("PUT", prefix, "/app/customize.json", body, { subject: "JS/CSS設定の反映", howToCheck: JS_CONFIG_UNCONFIRMED_CHECK });
+      if (filePlan) {
+        const uploadCount = filePlan.items.filter((item) => item.action === "upload").length;
+        if (uploadCount) setStatus(`JS/CSSファイルを反映先へアップロード中...（${uploadCount}件）`);
+        try {
+          await uploadJsConfigFiles(filePlan, guestId, uploaded);
+        } catch (e) {
+          if (isRunCancelledError(e)) throw e;
+          throw new Error(`${e?.message || String(e)}反映先の設定は書き込んでいません。${uploaded.size ? `
+アップロード済みの ${uploaded.size}件は使われずに残りますが、設定には影響しません。` : ""}`);
+        }
+        payload = jsConfigPayloadWithFiles(plan.payload, filePlan, uploaded);
+      }
+      const body = { app: targetAppId, ...payload };
+      if (plan.scope) body.scope = plan.scope;
+      if (revision) body.revision = revision;
+      setStatus("JS/CSS設定を反映中...");
+      try {
+        res = await writeSettingsWithRevision("PUT", prefix, "/app/customize.json", body, { subject: "JS/CSS設定の反映", howToCheck: JS_CONFIG_UNCONFIRMED_CHECK });
+      } catch (e) {
+        throw decorateRevisionConflict(e, "JS/CSS設定の反映");
+      }
     } catch (e) {
-      throw decorateRevisionConflict(e, "JS/CSS設定の反映");
+      if (isRunCancelledError(e)) {
+        const lines = [
+          uploaded.size ? `アップロードの途中で中止しました。反映先の設定は書き込んでいません。アップロード済みの ${uploaded.size}件は使われずに残りますが、設定には影響しません。` : "中止しました。反映先の設定は書き込んでいません。",
+          ...backupLines
+        ];
+        setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc(lines.join("\n"))}</pre>`);
+        throw e;
+      }
+      throw withJsConfigBackupNote(e, backupLines);
     }
     const c = plan.counts;
     const logs = [
@@ -4708,8 +5004,8 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       plan.dropped ? `送信対象外 ${plan.dropped}件（type/url/fileKey 不足）` : "",
       ...filePlan?.items.length ? [`ファイル: アップロード ${countAction(filePlan, "upload")}件 / 再利用 ${countAction(filePlan, "reuse")}件 / そのまま ${countAction(filePlan, "keep")}件`] : []
     ].filter(Boolean);
-    setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc(logs.join("\n"))}</pre>`);
-    setStatus("反映先プレビューへ JS/CSS 設定を反映しました");
+    setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc([...logs, "", ...backupLines].join("\n"))}</pre>`);
+    setStatus("反映先プレビューへ JS/CSS 設定を反映しました（反映前の設定を保存しました）");
     return { revision: pickRevision(res) };
   }
   var JS_CONFIG_UNCONFIRMED_CHECK = "kintone で反映先アプリの「JavaScript / CSSでカスタマイズ」の設定を開き、反映した内容になっているか確認してください。";
@@ -4746,6 +5042,12 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     const root2 = el("div", "");
     root2.appendChild(el("div", "padding:8px 10px;font-size:12px;font-weight:700", res.headline));
     if (res.note) root2.appendChild(el("div", "padding:0 10px 8px;font-size:11px;color:#64748b", res.note));
+    if (res.backup) {
+      const box = el("div", "margin:0 10px 8px;padding:6px 8px;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;overflow-wrap:anywhere");
+      box.setAttribute("data-kus-jsconfig-backup", "");
+      for (const line of describeJsConfigMultiBackup(res)) box.appendChild(el("div", "", line));
+      root2.appendChild(box);
+    }
     const table = el("table", "width:100%;font-size:11px;border-collapse:collapse");
     const headRow = el("tr", "");
     for (const label of ["反映先", "結果", "内容"]) headRow.appendChild(el("th", "text-align:left;padding:4px 6px", label));
@@ -4778,6 +5080,18 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     }
     return root2;
   }
+  function describeJsConfigMultiBackup(res) {
+    const backup = res.backup;
+    if (!backup) return [];
+    const written = res.counts.success + res.counts.unconfirmed;
+    return [
+      `反映前の設定を保存しました: ${backup.fileName}（${backup.targets}件の反映先・FILE ${backup.savedFiles}件の本体を含む・${formatJsConfigBackupSize(backup.byteSize)}）`,
+      backup.unavailable ? `本体を取得できなかった ${backup.unavailable}件は名前だけを保存しました（ZIP の INDEX.md に一覧）。` : "",
+      res.cancelled && written ? `中止する前に書き込んだ ${written}件は、この ZIP の JSON で戻せます。未実行の反映先には書き込んでいません。` : "",
+      JS_CONFIG_BACKUP_SET_RESTORE_GUIDE,
+      JS_CONFIG_BACKUP_NOTICE
+    ].filter(Boolean);
+  }
   var FileProblemError = class extends Error {
     constructor(message, plan) {
       super(message);
@@ -4804,9 +5118,11 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     const total = targets.length;
     const results = [];
     const prechecked = [];
+    const backups = [];
     const sourceCache = /* @__PURE__ */ new Map();
     let originBlocked = 0;
     let originSample;
+    const backupAt = /* @__PURE__ */ new Date();
     for (let i = 0; i < total; i++) {
       const target = targets[i];
       setStatus(`[${i + 1}/${total}] 反映先の現在設定を確認中: ${multiTargetLabel(target)}`);
@@ -4821,7 +5137,11 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
           if (filePlan.problems.length) throw new FileProblemError(formatJsConfigFileProblems(filePlan, multiTargetLabel(target)), filePlan);
         }
         const summary = summarizeJsConfigCurrent(current, plan, filePlan);
+        if (collectJsConfigFileKeys(current).length) setStatus(`[${i + 1}/${total}] 反映前の設定を保存するため、ファイルを取得中: ${multiTargetLabel(target)}`);
+        const backup = await buildJsConfigBackup(current, target, { cached: filePlan?.targetBlobs, keptFileKeys: keptTargetFileKeys(filePlan), savedAt: backupAt });
+        if (filePlan) delete filePlan.targetBlobs;
         prechecked.push({ target, revision, removed: summary.removed, nowTotal: summary.desktopJs + summary.desktopCss + summary.mobileJs + summary.mobileCss, filePlan });
+        backups.push(backup);
       } catch (e) {
         if (isCancelStop(e)) throw e;
         if (e instanceof FileProblemError && e.plan.onlyUnknownOrigin) {
@@ -4837,6 +5157,7 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     const position = new Map(targets.map((t, i) => [`${t.appId}::${t.guestId}`, i]));
     const order = (r) => position.get(`${r.appId}::${r.guestId}`) ?? -1;
     let note = "";
+    let backupInfo;
     const finish = (declined, cancelled2) => {
       const counts = {
         total,
@@ -4865,13 +5186,19 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
         tone = "err";
       }
       results.sort((x, y) => order(x) - order(y));
-      return { declined, cancelled: cancelled2, results, counts, headline, tone, ...note ? { note } : {} };
+      return { declined, cancelled: cancelled2, results, counts, headline, tone, ...note ? { note } : {}, ...backupInfo ? { backup: backupInfo } : {} };
     };
     if (!prechecked.length) {
       const res2 = finish(false, false);
       showResult(res2);
       return res2;
     }
+    const declinedResult = () => ({ declined: true, cancelled: false, results: [], counts: { total, success: 0, failed: 0, conflict: 0, unconfirmed: 0, notExecuted: 0 }, headline: "", tone: "info" });
+    if (!acceptIncompleteJsConfigBackups(backups, p)) {
+      setStatus("JS/CSS設定の複数反映をキャンセルしました（反映前の設定を保存できないファイルがあるため、保存も書き込みもしていません）");
+      return declinedResult();
+    }
+    const zipName = jsConfigBackupZipName(backups.map((backup) => backup.target), backupAt);
     if (!p.skipConfirm) {
       const c = plan.counts;
       const removedTotal = prechecked.reduce((sum, t) => sum + t.removed, 0);
@@ -4893,13 +5220,32 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
         precheckFailures.length ? `現在の設定を確認できなかった ${precheckFailures.length}件は反映しません:` : null,
         precheckFailures.length ? summarizeList(precheckFailures.map((r) => `・${multiTargetLabel(r)}: ${r.message}`)) : null,
         "",
+        describeJsConfigBackupSetLine(backups, zipName),
         "本番には反映されません（管理画面から手動デプロイ）。1件ずつ順に反映し、途中の失敗・競合では残りを続けます。実行しますか？"
       ].filter((line) => line !== null).join("\n");
       if (!kusConfirm(text)) {
         setStatus("JS/CSS設定の複数反映をキャンセルしました（何も書き込んでいません）");
-        return { declined: true, cancelled: false, results: [], counts: { total, success: 0, failed: 0, conflict: 0, unconfirmed: 0, notExecuted: 0 }, headline: "", tone: "info" };
+        return declinedResult();
       }
     }
+    setStatus(`反映前の設定を ZIP にまとめています（${backups.length}件の反映先）...`);
+    let zip;
+    try {
+      zip = await buildJsConfigBackupZip(backups, { savedAt: backupAt, fileName: zipName });
+    } catch (e) {
+      throw new Error(`反映前の設定を ZIP にまとめられないため、反映を中止しました。まだ書き込んでいません。
+${firstLine2(e)}`);
+    }
+    throwIfCancelled();
+    saveJsConfigBackupFile(p.saveBackup, zip.fileName, zip.blob);
+    backupInfo = {
+      fileName: zip.fileName,
+      targets: backups.length,
+      savedFiles: backups.reduce((sum, backup) => sum + backup.counts.savedFiles, 0),
+      unavailable: backups.reduce((sum, backup) => sum + backup.unavailable.length, 0),
+      byteSize: zip.blob.size
+    };
+    backups.length = 0;
     let cancelled = false;
     let unusedUploads = 0;
     for (let i = 0; i < prechecked.length; i++) {
@@ -5542,6 +5888,11 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
   }
 
   // src/entries/jsconfig-lite-ui.ts
+  var BACKUP_SENSITIVE_NOTE = `保存するファイルは、${CUSTOMIZE_BODY_SENSITIVE_NOTE}。共有する前に内容を確認してください`;
+  function describeBackupOrigin(backup) {
+    const at = formatJsConfigBackupTime(backup.savedAt);
+    return `${jsConfigBackupTargetLabel(backup.target)} / プレビュー${at ? `・${at} に保存` : ""}${backup.revision ? `・revision ${backup.revision}` : ""}`;
+  }
   function mountJsconfigLitePanel() {
     const panel = createLitePanel({
       id: "kus-jsconfig-lite",
@@ -5602,7 +5953,8 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
         jsonTa.value = JSON.stringify(parsed, null, 2);
         jsonOrigin = null;
         loadedText = "";
-        panel.setStatus(`JSON を読み込みました: ${file.name}`, "ok");
+        const backup = readJsConfigBackupMeta(parsed);
+        panel.setStatus(backup ? `反映前の保存を読み込みました: ${file.name}（${describeBackupOrigin(backup)}）。戻すには「反映先プレビューへ反映」で反映先に App ${backup.target.appId}${backup.target.guestId ? `（ゲストスペース ${backup.target.guestId}）` : " "}を指定してください。` : `JSON を読み込みました: ${file.name}`, "ok");
       } catch (e) {
         panel.setStatus("JSON ファイルの読込に失敗しました: " + (e?.message || String(e)), "err");
       }
@@ -5638,6 +5990,7 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     cardApply.body.appendChild(makeNote("反映先の JS / CSS 一覧は、JSON の内容にすべて置き換わります。JSON に適用範囲（scope: ALL / ADMIN / NONE）が含まれていれば、適用範囲も更新します。", "help"));
     cardApply.body.appendChild(makeNote("アップロード済みのファイル（FILE タイプ）は、JSON を取得したアプリから本体を取得し、反映先に同じファイルがあればそれを使い、無ければ反映先へアップロードします。取得したアプリを覚えているため、取得してそのまま（または編集して）反映してください。", "help"));
     cardApply.body.appendChild(makeNote("反映前に件数を最終確認します。取得後に反映先へ別の更新が入っていた場合（revision 競合）は、上書きせず中止します。", "help"));
+    cardApply.body.appendChild(makeNote("反映の前に、反映先の今の設定をファイルの本体ごと JSON に保存します（ダウンロード）。戻すときは、その JSON を「ファイル読込」で読み込んで反映先へ反映します。", "help"));
     const applyBtn = makeButton("反映先プレビューへ反映", "run", { icon: "⤴" });
     cardApply.body.appendChild(applyBtn);
     panel.body.insertBefore(cardApply.card, panel.status);
@@ -5673,6 +6026,7 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     cardMulti.body.appendChild(makeNote("各反映先の JS / CSS 一覧は、JSON の内容にすべて置き換わります。1件ずつ順に反映し、失敗や競合があっても残りを続けて、最後に反映先ごとの結果を示します。", "help"));
     cardMulti.body.appendChild(makeNote("アップロード済みのファイル（FILE タイプ）は、JSON を取得したアプリから本体を取得し、反映先ごとに、同じファイルがあればそれを使い、無ければ反映先へアップロードします。ファイルのアップロードに失敗した反映先には書き込まず、残りを続けます。", "help"));
     cardMulti.body.appendChild(makeNote("反映前に、各反映先の現在の設定を確認して件数を最終確認します。確認後に反映先へ別の更新が入っていた場合（revision 競合）は、その反映先だけ上書きせず競合として報告します。", "help"));
+    cardMulti.body.appendChild(makeNote("書き込みの前に、各反映先の今の設定をファイルの本体ごと反映先ごとの JSON に保存し、ZIP 1 つにまとめてダウンロードします。戻すときは、ZIP の中の JSON を「ファイル読込」で読み込んでその反映先へ反映します。", "help"));
     const applyMultiBtn = makeButton("複数の反映先プレビューへ反映", "run", { icon: "⤴" });
     cardMulti.body.appendChild(applyMultiBtn);
     panel.body.insertBefore(cardMulti.card, panel.status);
@@ -5694,7 +6048,18 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
         return [];
       }
     };
-    const originSummary = () => !jsonOrigin ? "取得結果ではありません（手入力・貼り付け）" : jsonOrigin.text + (jsonEdited() ? "（取得後に編集あり）" : "");
+    const backupOfJson = () => {
+      try {
+        return readJsConfigBackupMeta(JSON.parse(jsonTa.value));
+      } catch {
+        return null;
+      }
+    };
+    const originSummary = () => {
+      if (jsonOrigin) return jsonOrigin.text + (jsonEdited() ? "（取得後に編集あり）" : "");
+      const backup = backupOfJson();
+      return backup ? `反映前の保存（${describeBackupOrigin(backup)}）` : "取得結果ではありません（手入力・貼り付け）";
+    };
     const uiApi = {
       setJson: (t) => {
         jsonTa.value = t;
@@ -5748,10 +6113,37 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       runExportJsConfigStandalone(jsonTa.value, jsonOrigin?.appId || "", (m, e) => panel.setStatus(m, e ? "err" : "busy"));
     }));
     const baseRevision = () => originBaseRevision(jsonOrigin, tgtApp.value.trim(), tgtGuest.value.trim());
-    applyBtn.addEventListener("click", () => liteRun(panel, "反映先のプレビューへ反映中…", async () => {
+    let lastBackup = null;
+    let backupSavedInRun = false;
+    const saveBackup = (fileName, blob) => {
+      downloadBlob(fileName, blob);
+      lastBackup = { fileName, blob };
+      backupSavedInRun = true;
+    };
+    const resaveBtn = makeButton("反映前の設定をもう一度保存", "sub");
+    resaveBtn.addEventListener("click", () => {
+      if (!lastBackup) return;
+      try {
+        downloadBlob(lastBackup.fileName, lastBackup.blob);
+        panel.setStatus(`反映前の設定をもう一度保存しました: ${lastBackup.fileName}`, "ok");
+      } catch (e) {
+        panel.setStatus(`反映前の設定を保存できませんでした: ${e?.message || String(e)}`, "err");
+      }
+    });
+    const resaveRow = document.createElement("div");
+    resaveRow.style.cssText = "padding:6px 10px";
+    resaveRow.appendChild(resaveBtn);
+    const runWithBackup = async (busyMessage, fn) => {
+      backupSavedInRun = false;
+      await liteRun(panel, busyMessage, fn);
+      if (!backupSavedInRun || !lastBackup) return;
+      panel.result.appendChild(resaveRow);
+      panel.result.classList.remove("kus-lp__result--empty");
+    };
+    applyBtn.addEventListener("click", () => runWithBackup("反映先のプレビューへ反映中…", async () => {
       const base = baseRevision();
       const applied = await runApplyJsConfigStandalone(
-        { targetAppId: tgtApp.value.trim(), targetGuestId: tgtGuest.value.trim(), jsonText: jsonTa.value, deployAfter: false, baseRevision: base, fileSource: fileSource() },
+        { targetAppId: tgtApp.value.trim(), targetGuestId: tgtGuest.value.trim(), jsonText: jsonTa.value, deployAfter: false, baseRevision: base, fileSource: fileSource(), saveBackup },
         (m, e) => panel.setStatus(m, e ? "err" : "busy"),
         (html) => {
           panel.setResultHtml(html);
@@ -5759,9 +6151,9 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       );
       if (base && jsonOrigin && applied) jsonOrigin = { ...jsonOrigin, revision: applied.revision };
     }));
-    applyMultiBtn.addEventListener("click", () => liteRun(panel, "複数の反映先のプレビューへ反映中…", async () => {
+    applyMultiBtn.addEventListener("click", () => runWithBackup("複数の反映先のプレビューへ反映中…", async () => {
       const res = await runApplyJsConfigMultiStandalone(
-        { targets: multiTable.getApps(), jsonText: jsonTa.value, fileSource: fileSource() },
+        { targets: multiTable.getApps(), jsonText: jsonTa.value, fileSource: fileSource(), saveBackup },
         (m, e) => panel.setStatus(m, e ? "err" : "busy"),
         // 結果の表は、kintone が返した文を textContent で入れた要素にして出す
         (result) => {
@@ -5833,6 +6225,12 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
         if (problem) return `アプリID ${row.appId || "未入力"}: ${problem}`;
       }
       return applyProblem();
+    };
+    const backupTargetMismatch = () => {
+      const backup = backupOfJson();
+      if (!backup) return [];
+      const sameApp = canonicalAppId(String(backup.target.appId)) === canonicalAppId(tgtApp.value.trim()) && String(backup.target.guestId || "") === tgtGuest.value.trim();
+      return sameApp ? [] : [["⚠ 反映前の保存の反映先", `この JSON は ${jsConfigBackupTargetLabel(backup.target)} の反映前の保存です。入力した反映先（${connectionSummary(tgtApp.value.trim(), tgtGuest.value.trim(), "プレビュー")}）とは違うアプリです。`]];
     };
     const jsonSummary = (forApply = false) => {
       let data = {};
@@ -5907,8 +6305,11 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
           summary: () => [
             ["反映先", connectionSummary(tgtApp.value.trim(), tgtGuest.value.trim(), "プレビュー")],
             ...jsonSummary(true),
+            ...backupTargetMismatch(),
             ["競合検出", baseRevision() ? "反映先が取得後（revision " + baseRevision() + "）に更新されていれば、上書きせず中止します。" : "反映直前の状態を基準にします（この JSON は反映先のプレビューから取得したものではないため、取得後の更新は検出できません）。"],
-            ["反映方法", "JS / CSS 一覧をすべて置き換えます。FILE タイプは、反映先に同じファイルがあればそれを使い、無ければ取得元から取得して反映先へアップロードします。"]
+            ["反映方法", "JS / CSS 一覧をすべて置き換えます。FILE タイプは、反映先に同じファイルがあればそれを使い、無ければ取得元から取得して反映先へアップロードします。"],
+            ["反映前の保存", "反映前の設定を保存します。反映先の今の JS / CSS 設定を、ファイルの本体ごと JSON にしてダウンロードしてから書き込みます。"],
+            ["取扱注意", BACKUP_SENSITIVE_NOTE]
           ],
           onSelect: () => selectMode("apply")
         },
@@ -5926,7 +6327,9 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
 ` + summarizeList(targets.map((t) => "・" + connectionSummary(t.appId, t.guestId, "プレビュー") + (t.appName ? ` ${t.appName}` : "")))],
               ...jsonSummary(true),
               ["競合検出", "反映の直前に各反映先の現在の設定（revision）を確認し、その revision を付けて反映します。確認後に別の更新が入った反映先は、上書きせず「競合」として報告し、残りは続けます。この JSON を取得した後の更新は検出できません。"],
-              ["反映方法", "JS / CSS 一覧をすべて置き換えます。1件ずつ順に反映し、失敗しても残りを続けます。「中止」を押すと、残りは「未実行（中止）」になります。FILE タイプは、反映先ごとに、同じファイルがあればそれを使い、無ければ取得元から取得して反映先へアップロードします。"]
+              ["反映方法", "JS / CSS 一覧をすべて置き換えます。1件ずつ順に反映し、失敗しても残りを続けます。「中止」を押すと、残りは「未実行（中止）」になります。FILE タイプは、反映先ごとに、同じファイルがあればそれを使い、無ければ取得元から取得して反映先へアップロードします。"],
+              ["反映前の保存", "反映前の設定を保存します。各反映先の今の JS / CSS 設定を、ファイルの本体ごと反映先ごとの JSON にして ZIP 1 つにまとめ、ダウンロードしてから書き込みます。"],
+              ["取扱注意", BACKUP_SENSITIVE_NOTE]
             ];
           },
           onSelect: () => selectMode("apply-multi")

@@ -70,9 +70,11 @@ module.exports = function (scenario, c) {
     assert.match(dialogs[0], /そのまま使う: 4件/);
     assert.doesNotMatch(dialogs[0], /反映先へアップロードする/);
     assert.equal(snap.uploads.length, 0);
-    assert.equal(snap.fileFetches.length, 0, '同じアプリへ戻すときはファイルを取得しない');
+    // 反映の判断にはファイルの本体を使わない。反映前の保存のために、反映先のファイルの本体だけを 1 回ずつ取得する（PC とモバイルの main.js は同じキー）
+    assert.deepEqual(snap.fileFetches.map(item => item.key).sort(), ['src-css', 'src-main', 'src-util'], '同じアプリへ戻すときは、反映前の保存の分だけ取得する');
+    assert.equal(snap.downloads.length, 1, '反映前の設定を保存する');
     assert.deepEqual(fileKeys(appState(snap, '101').preview.customize, 'desktop', 'js'), ['src-main', 'src-util']);
-    ok('同じアプリへ戻すときは取得もアップロードもしない');
+    ok('同じアプリへ戻すときはアップロードしない（取得は反映前の保存の分だけ）');
   });
 
   scenario('JS/CSS: 反映先に同名・同内容のファイルがあれば再利用し、無ければアップロードする', async () => {

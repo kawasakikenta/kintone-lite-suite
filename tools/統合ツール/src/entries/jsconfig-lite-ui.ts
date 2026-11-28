@@ -2,8 +2,9 @@
 
 import { installLiteWorkflow, connectionSummary, summarizeList, validateJsonObject } from './liteWorkflow.js';
 
-import { DEFAULT_APP_ID, DEFAULT_GUEST_ID } from '../constants.js';
-import { kusConfirm } from '../utils.js';
+import { CUSTOMIZE_BODY_SENSITIVE_NOTE, DEFAULT_APP_ID, DEFAULT_GUEST_ID } from '../constants.js';
+import { canonicalAppId, downloadBlob, kusConfirm } from '../utils.js';
+import { formatJsConfigBackupTime, jsConfigBackupTargetLabel, readJsConfigBackupMeta, type JsConfigBackupMeta } from '../tabs/jsconfig-backup.js';
 import {
   buildJsConfigApplyPlan,
   collectJsConfigFileKeys,
@@ -30,6 +31,15 @@ import {
   liteRun
 } from './litePanelTheme.js';
 import { createAppSearchControl } from './appSearchControl.js';
+
+/** 保存した JSON・ZIP の取扱注意（確認画面）。 */
+const BACKUP_SENSITIVE_NOTE = `保存するファイルは、${CUSTOMIZE_BODY_SENSITIVE_NOTE}。共有する前に内容を確認してください`;
+
+/** 反映前の保存の出所（「App 201 / プレビュー・2026-11-29 10:15:00 に保存・revision 10」）。 */
+function describeBackupOrigin(backup: JsConfigBackupMeta): string {
+  const at = formatJsConfigBackupTime(backup.savedAt);
+  return `${jsConfigBackupTargetLabel(backup.target)} / プレビュー${at ? `・${at} に保存` : ''}${backup.revision ? `・revision ${backup.revision}` : ''}`;
+}
 
 export function mountJsconfigLitePanel() {
   const panel = createLitePanel({
@@ -94,7 +104,11 @@ export function mountJsconfigLitePanel() {
       // ファイルの内容は取得結果ではないので、取得元・取得時 revision の情報は外す
       jsonOrigin = null;
       loadedText = '';
-      panel.setStatus(`JSON を読み込みました: ${file.name}`, 'ok');
+      // 反映前の保存なら、どの反映先のいつの設定か・戻し方を示す（反映先は自動では変えない）
+      const backup = readJsConfigBackupMeta(parsed);
+      panel.setStatus(backup
+        ? `反映前の保存を読み込みました: ${file.name}（${describeBackupOrigin(backup)}）。戻すには「反映先プレビューへ反映」で反映先に App ${backup.target.appId}${backup.target.guestId ? `（ゲストスペース ${backup.target.guestId}）` : ' '}を指定してください。`
+        : `JSON を読み込みました: ${file.name}`, 'ok');
     } catch (e: any) {
       panel.setStatus('JSON ファイルの読込に失敗しました: ' + (e?.message || String(e)), 'err');
     }
@@ -132,6 +146,7 @@ export function mountJsconfigLitePanel() {
   cardApply.body.appendChild(makeNote('反映先の JS / CSS 一覧は、JSON の内容にすべて置き換わります。JSON に適用範囲（scope: ALL / ADMIN / NONE）が含まれていれば、適用範囲も更新します。', 'help'));
   cardApply.body.appendChild(makeNote('アップロード済みのファイル（FILE タイプ）は、JSON を取得したアプリから本体を取得し、反映先に同じファイルがあればそれを使い、無ければ反映先へアップロードします。取得したアプリを覚えているため、取得してそのまま（または編集して）反映してください。', 'help'));
   cardApply.body.appendChild(makeNote('反映前に件数を最終確認します。取得後に反映先へ別の更新が入っていた場合（revision 競合）は、上書きせず中止します。', 'help'));
+  cardApply.body.appendChild(makeNote('反映の前に、反映先の今の設定をファイルの本体ごと JSON に保存します（ダウンロード）。戻すときは、その JSON を「ファイル読込」で読み込んで反映先へ反映します。', 'help'));
   const applyBtn = makeButton('反映先プレビューへ反映', 'run', { icon: '⤴' });
   cardApply.body.appendChild(applyBtn);
   panel.body.insertBefore(cardApply.card, panel.status);
@@ -166,6 +181,7 @@ export function mountJsconfigLitePanel() {
   cardMulti.body.appendChild(makeNote('各反映先の JS / CSS 一覧は、JSON の内容にすべて置き換わります。1件ずつ順に反映し、失敗や競合があっても残りを続けて、最後に反映先ごとの結果を示します。', 'help'));
   cardMulti.body.appendChild(makeNote('アップロード済みのファイル（FILE タイプ）は、JSON を取得したアプリから本体を取得し、反映先ごとに、同じファイルがあればそれを使い、無ければ反映先へアップロードします。ファイルのアップロードに失敗した反映先には書き込まず、残りを続けます。', 'help'));
   cardMulti.body.appendChild(makeNote('反映前に、各反映先の現在の設定を確認して件数を最終確認します。確認後に反映先へ別の更新が入っていた場合（revision 競合）は、その反映先だけ上書きせず競合として報告します。', 'help'));
+  cardMulti.body.appendChild(makeNote('書き込みの前に、各反映先の今の設定をファイルの本体ごと反映先ごとの JSON に保存し、ZIP 1 つにまとめてダウンロードします。戻すときは、ZIP の中の JSON を「ファイル読込」で読み込んでその反映先へ反映します。', 'help'));
   const applyMultiBtn = makeButton('複数の反映先プレビューへ反映', 'run', { icon: '⤴' });
   cardMulti.body.appendChild(applyMultiBtn);
   panel.body.insertBefore(cardMulti.card, panel.status);
@@ -182,9 +198,13 @@ export function mountJsconfigLitePanel() {
     ? { guestId: jsonOrigin.guestId, label: jsonOrigin.text, knownFileKeys: jsonOrigin.fileKeys }
     : null;
   const fetchedFileKeys = (): string[] => { try { return collectJsConfigFileKeys(JSON.parse(loadedText)); } catch { return []; } };
-  const originSummary = (): string => !jsonOrigin
-    ? '取得結果ではありません（手入力・貼り付け）'
-    : jsonOrigin.text + (jsonEdited() ? '（取得後に編集あり）' : '');
+  /** 入力欄の JSON が反映前の保存なら、その説明（_backup）。 */
+  const backupOfJson = (): JsConfigBackupMeta | null => { try { return readJsConfigBackupMeta(JSON.parse(jsonTa.value)); } catch { return null; } };
+  const originSummary = (): string => {
+    if (jsonOrigin) return jsonOrigin.text + (jsonEdited() ? '（取得後に編集あり）' : '');
+    const backup = backupOfJson();
+    return backup ? `反映前の保存（${describeBackupOrigin(backup)}）` : '取得結果ではありません（手入力・貼り付け）';
+  };
   const uiApi = {
     setJson: (t: string) => { jsonTa.value = t; loadedText = t; },
     setRevision: (r: string) => { fetchedRevision = r; },
@@ -242,10 +262,40 @@ export function mountJsconfigLitePanel() {
   // 「7」と「07」は同じアプリとして比べる（originBaseRevision）
   const baseRevision = (): string => originBaseRevision(jsonOrigin, tgtApp.value.trim(), tgtGuest.value.trim());
 
-  applyBtn.addEventListener('click', () => liteRun(panel, '反映先のプレビューへ反映中…', async () => {
+  // 反映前の保存。ダウンロードを始めたファイルを覚えておき、保存できなかったとき（保存先の選択を閉じた、など）に結果からもう一度保存できるようにする。
+  let lastBackup: { fileName: string; blob: Blob } | null = null;
+  let backupSavedInRun = false;
+  const saveBackup = (fileName: string, blob: Blob) => {
+    downloadBlob(fileName, blob);
+    lastBackup = { fileName, blob };
+    backupSavedInRun = true;
+  };
+  const resaveBtn = makeButton('反映前の設定をもう一度保存', 'sub');
+  resaveBtn.addEventListener('click', () => {
+    if (!lastBackup) return;
+    try {
+      downloadBlob(lastBackup.fileName, lastBackup.blob);
+      panel.setStatus(`反映前の設定をもう一度保存しました: ${lastBackup.fileName}`, 'ok');
+    } catch (e: any) {
+      panel.setStatus(`反映前の設定を保存できませんでした: ${e?.message || String(e)}`, 'err');
+    }
+  });
+  const resaveRow = document.createElement('div');
+  resaveRow.style.cssText = 'padding:6px 10px';
+  resaveRow.appendChild(resaveBtn);
+  /** 反映を実行し、反映前の設定を保存した後なら（書き込みの失敗・中止で止まったときも）、結果の下に「もう一度保存」を出す。 */
+  const runWithBackup = async (busyMessage: string, fn: () => Promise<void>) => {
+    backupSavedInRun = false;
+    await liteRun(panel, busyMessage, fn);
+    if (!backupSavedInRun || !lastBackup) return;
+    panel.result.appendChild(resaveRow);
+    panel.result.classList.remove('kus-lp__result--empty');
+  };
+
+  applyBtn.addEventListener('click', () => runWithBackup('反映先のプレビューへ反映中…', async () => {
     const base = baseRevision();
     const applied = await runApplyJsConfigStandalone(
-      { targetAppId: tgtApp.value.trim(), targetGuestId: tgtGuest.value.trim(), jsonText: jsonTa.value, deployAfter: false, baseRevision: base, fileSource: fileSource() },
+      { targetAppId: tgtApp.value.trim(), targetGuestId: tgtGuest.value.trim(), jsonText: jsonTa.value, deployAfter: false, baseRevision: base, fileSource: fileSource(), saveBackup },
       (m: string, e?: boolean) => panel.setStatus(m, e ? 'err' : 'busy'),
       (html: string) => { panel.setResultHtml(html); }
     );
@@ -253,9 +303,9 @@ export function mountJsconfigLitePanel() {
     if (base && jsonOrigin && applied) jsonOrigin = { ...jsonOrigin, revision: applied.revision };
   }));
 
-  applyMultiBtn.addEventListener('click', () => liteRun(panel, '複数の反映先のプレビューへ反映中…', async () => {
+  applyMultiBtn.addEventListener('click', () => runWithBackup('複数の反映先のプレビューへ反映中…', async () => {
     const res = await runApplyJsConfigMultiStandalone(
-      { targets: multiTable.getApps(), jsonText: jsonTa.value, fileSource: fileSource() },
+      { targets: multiTable.getApps(), jsonText: jsonTa.value, fileSource: fileSource(), saveBackup },
       (m: string, e?: boolean) => panel.setStatus(m, e ? 'err' : 'busy'),
       // 結果の表は、kintone が返した文を textContent で入れた要素にして出す
       (result) => { panel.setResultNode(renderJsConfigMultiResult(result)); }
@@ -326,6 +376,12 @@ export function mountJsconfigLitePanel() {
     }
     return applyProblem();
   };
+  const backupTargetMismatch = (): Array<[string, string]> => {
+    const backup = backupOfJson();
+    if (!backup) return [];
+    const sameApp = canonicalAppId(String(backup.target.appId)) === canonicalAppId(tgtApp.value.trim()) && String(backup.target.guestId || '') === tgtGuest.value.trim();
+    return sameApp ? [] : [['⚠ 反映前の保存の反映先', `この JSON は ${jsConfigBackupTargetLabel(backup.target)} の反映前の保存です。入力した反映先（${connectionSummary(tgtApp.value.trim(), tgtGuest.value.trim(), 'プレビュー')}）とは違うアプリです。`]];
+  };
   const jsonSummary = (forApply = false): Array<[string, string]> => {
     let data: any = {};
     try { data = JSON.parse(jsonTa.value) || {}; } catch { /* 入力中 */ }
@@ -386,8 +442,11 @@ export function mountJsconfigLitePanel() {
         summary: () => [
           ['反映先', connectionSummary(tgtApp.value.trim(), tgtGuest.value.trim(), 'プレビュー')],
           ...jsonSummary(true),
+          ...backupTargetMismatch(),
           ['競合検出', baseRevision() ? '反映先が取得後（revision ' + baseRevision() + '）に更新されていれば、上書きせず中止します。' : '反映直前の状態を基準にします（この JSON は反映先のプレビューから取得したものではないため、取得後の更新は検出できません）。'],
-          ['反映方法', 'JS / CSS 一覧をすべて置き換えます。FILE タイプは、反映先に同じファイルがあればそれを使い、無ければ取得元から取得して反映先へアップロードします。']
+          ['反映方法', 'JS / CSS 一覧をすべて置き換えます。FILE タイプは、反映先に同じファイルがあればそれを使い、無ければ取得元から取得して反映先へアップロードします。'],
+          ['反映前の保存', '反映前の設定を保存します。反映先の今の JS / CSS 設定を、ファイルの本体ごと JSON にしてダウンロードしてから書き込みます。'],
+          ['取扱注意', BACKUP_SENSITIVE_NOTE]
         ],
         onSelect: () => selectMode('apply')
       },
@@ -404,7 +463,9 @@ export function mountJsconfigLitePanel() {
             ['反映先', `${targets.length}件のプレビュー\n` + summarizeList(targets.map((t) => '・' + connectionSummary(t.appId, t.guestId, 'プレビュー') + (t.appName ? ` ${t.appName}` : '')))],
             ...jsonSummary(true),
             ['競合検出', '反映の直前に各反映先の現在の設定（revision）を確認し、その revision を付けて反映します。確認後に別の更新が入った反映先は、上書きせず「競合」として報告し、残りは続けます。この JSON を取得した後の更新は検出できません。'],
-            ['反映方法', 'JS / CSS 一覧をすべて置き換えます。1件ずつ順に反映し、失敗しても残りを続けます。「中止」を押すと、残りは「未実行（中止）」になります。FILE タイプは、反映先ごとに、同じファイルがあればそれを使い、無ければ取得元から取得して反映先へアップロードします。']
+            ['反映方法', 'JS / CSS 一覧をすべて置き換えます。1件ずつ順に反映し、失敗しても残りを続けます。「中止」を押すと、残りは「未実行（中止）」になります。FILE タイプは、反映先ごとに、同じファイルがあればそれを使い、無ければ取得元から取得して反映先へアップロードします。'],
+            ['反映前の保存', '反映前の設定を保存します。各反映先の今の JS / CSS 設定を、ファイルの本体ごと反映先ごとの JSON にして ZIP 1 つにまとめ、ダウンロードしてから書き込みます。'],
+            ['取扱注意', BACKUP_SENSITIVE_NOTE]
           ];
         },
         onSelect: () => selectMode('apply-multi')

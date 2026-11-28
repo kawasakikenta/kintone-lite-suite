@@ -255,7 +255,8 @@ function installSyntheticKintone(config) {
     window.__anchorPatched = true;
     const create = URL.createObjectURL.bind(URL), blobs = new Map();
     URL.createObjectURL = blob => { const url = create(blob); blobs.set(url, blob); return url; };
-    HTMLAnchorElement.prototype.click = function () { const current = window.__k; if (current) current.downloads.push({ name: this.download, blob: blobs.get(this.href) }); };
+    // seq は API の呼び出しと同じ通し番号（保存が書き込みより前かを確かめる）
+    HTMLAnchorElement.prototype.click = function () { const current = window.__k; if (current) current.downloads.push({ seq: ++current.seq, name: this.download, blob: blobs.get(this.href) }); };
   }
   window.open = () => null;
 }
