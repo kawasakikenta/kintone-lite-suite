@@ -16058,7 +16058,7 @@ ${body}`;
         const guest = String(
           opts.currentGuestId ?? (typeof location !== "undefined" ? extractGuestIdFromInput(location.pathname || "") : "")
         ).trim();
-        if (rows.some((r) => r.app.value.trim() === id && r.guest.value.trim() === guest)) return;
+        if (rows.some((r) => rowAppId(r) === canonicalAppId(id) && r.guest.value.trim() === guest)) return;
         const empty = rows.find((r) => !r.app.value.trim());
         if (empty) {
           empty.app.value = id;
@@ -16081,11 +16081,14 @@ ${body}`;
     hint.textContent = "アプリIDは「100, 120, 130」のようにカンマ区切りでまとめて入力・貼り付けすると自動で行に分割されます。アプリURLの貼り付けにも対応しています。";
     wrap.appendChild(hint);
     const rows = [];
+    function rowAppId(r) {
+      return canonicalAppId(normalizeIdInputText(r.app.value).trim());
+    }
     function getApps() {
       const seen = /* @__PURE__ */ new Set();
       const out = [];
       for (const r of rows) {
-        const appId = normalizeIdInputText(r.app.value).trim();
+        const appId = rowAppId(r);
         if (!appId) continue;
         const guestId = normalizeIdInputText(r.guest.value).trim();
         const key = `${appId}::${guestId}`;
@@ -16099,7 +16102,7 @@ ${body}`;
     }
     function getAllRows() {
       return rows.map((r) => {
-        const row = { appId: normalizeIdInputText(r.app.value).trim(), guestId: normalizeIdInputText(r.guest.value).trim() };
+        const row = { appId: rowAppId(r), guestId: normalizeIdInputText(r.guest.value).trim() };
         if (r.appName) row.appName = r.appName;
         return row;
       });
@@ -16278,7 +16281,7 @@ ${body}`;
       const appName = String(o.appName || "").trim();
       const empty = rows.find((r) => !r.app.value.trim());
       const targetGuest = guest;
-      const existing = rows.find((r) => r.app.value.trim() === id && r.guest.value.trim() === targetGuest);
+      const existing = rows.find((r) => rowAppId(r) === canonicalAppId(id) && r.guest.value.trim() === targetGuest);
       if (existing) {
         if (appName && existing.appName !== appName) {
           setAppName(existing, appName);
@@ -16299,10 +16302,10 @@ ${body}`;
     }
     function putApps(list) {
       const result = { added: 0, filled: 0, existing: 0, ignored: 0 };
-      const keyOf = (appId, guestId) => `${appId}::${guestId}`;
+      const keyOf = (appId, guestId) => `${canonicalAppId(appId)}::${guestId}`;
       const existingByKey = /* @__PURE__ */ new Map();
       for (const r of rows) {
-        const id = r.app.value.trim();
+        const id = rowAppId(r);
         const key = keyOf(id, r.guest.value.trim());
         if (id && !existingByKey.has(key)) existingByKey.set(key, r);
       }
@@ -16358,7 +16361,7 @@ ${body}`;
       first: () => {
         const r = rows[0];
         if (!r) return { appId: "", guestId: "" };
-        const row = { appId: normalizeIdInputText(r.app.value).trim(), guestId: normalizeIdInputText(r.guest.value).trim() };
+        const row = { appId: rowAppId(r), guestId: normalizeIdInputText(r.guest.value).trim() };
         if (r.appName) row.appName = r.appName;
         return row;
       },
@@ -23179,7 +23182,7 @@ ${detail}`);
     const importedBundles = /* @__PURE__ */ new Map();
     const importedSlotBundles = /* @__PURE__ */ new Map();
     const storeImportedBundle = (b, slotIndex) => {
-      const appId = String(b?.appId || "").trim();
+      const appId = canonicalAppId(String(b?.appId || "").trim());
       if (!appId) return "";
       const guestId = String(b?.guestId || "").trim();
       importedBundles.set(`${appId}::${guestId}`, b);
@@ -23192,12 +23195,12 @@ ${detail}`);
       return appId;
     };
     const findImportedBundle = (appId, guestId = "", slotIndex) => {
-      const id = String(appId || "").trim();
+      const id = canonicalAppId(String(appId || "").trim());
       const g = String(guestId || "").trim();
       if (!id) return null;
       if (slotIndex !== void 0 && importedSlotBundles.has(slotIndex)) {
         const slotBundle = importedSlotBundles.get(slotIndex);
-        const slotAppId = String(slotBundle?.appId || "").trim();
+        const slotAppId = canonicalAppId(String(slotBundle?.appId || "").trim());
         const slotGuestId = String(slotBundle?.guestId || "").trim();
         if (slotAppId === id && (!g || !slotGuestId || slotGuestId === g)) {
           return slotBundle;
@@ -23209,7 +23212,7 @@ ${detail}`);
     const appNameLookup = () => {
       const map = {};
       importedBundles.forEach((b) => {
-        const id = String(b?.appId || "").trim();
+        const id = canonicalAppId(String(b?.appId || "").trim());
         const g = String(b?.guestId || "").trim();
         const n = extractAppNameFromBundle(b);
         if (id && n) {
@@ -23271,7 +23274,7 @@ ${detail}`);
         const seenKeys = /* @__PURE__ */ new Set();
         const duplicated = /* @__PURE__ */ new Set();
         for (const b of bundles) {
-          const appId = String(b?.appId || "").trim();
+          const appId = canonicalAppId(String(b?.appId || "").trim());
           if (!appId) {
             missingAppId += 1;
             continue;

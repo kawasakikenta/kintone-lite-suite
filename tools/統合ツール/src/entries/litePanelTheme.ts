@@ -13,7 +13,7 @@ import { extractAppIdFromInput, extractGuestIdFromInput } from '../handlers/diff
 import { setComponentUi } from '../ui/components.js';
 import { setRootElement } from '../ui/dialog.js';
 import { activeRun, beginRun, endRun, isRunCancelledError, requestCancel as requestRunCancel, type RunToken } from '../runControl.js';
-import { copyTextToClipboard, downloadText, normalizeIdInputText, nowStamp, sanitizeFilenamePart } from '../utils.js';
+import { canonicalAppId, copyTextToClipboard, downloadText, normalizeIdInputText, nowStamp, sanitizeFilenamePart } from '../utils.js';
 import { kintoneErrorDetailsOf, summarizeKintoneErrorDetails } from '../kintoneErrorDetail.js';
 
 export { copyTextToClipboard };
@@ -1589,7 +1589,8 @@ export function makeAppTable(opts: AppTableOptions = {}): AppTableHandle {
       const guest = String(
         opts.currentGuestId ?? (typeof location !== 'undefined' ? extractGuestIdFromInput(location.pathname || '') : '')
       ).trim();
-      if (rows.some((r) => r.app.value.trim() === id && r.guest.value.trim() === guest)) return;
+      // 「07」の行があれば App 7 は入力済み（getApps と同じく先頭の 0 を外して比べる）
+      if (rows.some((r) => rowAppId(r) === canonicalAppId(id) && r.guest.value.trim() === guest)) return;
       const empty = rows.find((r) => !r.app.value.trim());
       if (empty) {
         empty.app.value = id;
@@ -1615,11 +1616,19 @@ export function makeAppTable(opts: AppTableOptions = {}): AppTableHandle {
 
   const rows: AppTableRowEntry[] = [];
 
+  /**
+   * 行のアプリID。全角数字は半角に、数字だけなら先頭の 0 を外す（「07」は App 7。kintone はアプリIDを数値として読む）。
+   * 確認画面・取得・書き込み・読み込んだ設定JSONとの対応・重複の判定で、「7」と「07」を同じアプリにする。入力欄の文字は変えない。
+   */
+  function rowAppId(r: AppTableRowEntry): string {
+    return canonicalAppId(normalizeIdInputText(r.app.value).trim());
+  }
+
   function getApps(): AppTableRow[] {
     const seen = new Set<string>();
     const out: AppTableRow[] = [];
     for (const r of rows) {
-      const appId = normalizeIdInputText(r.app.value).trim();
+      const appId = rowAppId(r);
       if (!appId) continue;
       const guestId = normalizeIdInputText(r.guest.value).trim();
       const key = `${appId}::${guestId}`;
@@ -1633,7 +1642,7 @@ export function makeAppTable(opts: AppTableOptions = {}): AppTableHandle {
   }
   function getAllRows(): AppTableRow[] {
     return rows.map((r) => {
-      const row: AppTableRow = { appId: normalizeIdInputText(r.app.value).trim(), guestId: normalizeIdInputText(r.guest.value).trim() };
+      const row: AppTableRow = { appId: rowAppId(r), guestId: normalizeIdInputText(r.guest.value).trim() };
       if (r.appName) row.appName = r.appName;
       return row;
     });
@@ -1821,9 +1830,9 @@ export function makeAppTable(opts: AppTableOptions = {}): AppTableHandle {
     const guest = String(guestId || '').trim();
     const appName = String(o.appName || '').trim();
     const empty = rows.find((r) => !r.app.value.trim());
-    // 空文字は通常スペース。空き行に残った別のゲストIDを流用しない。
+    // 空文字は通常スペース。空き行に残った別のゲストIDを流用しない。「07」の行があれば App 7 は追加済み。
     const targetGuest = guest;
-    const existing = rows.find((r) => r.app.value.trim() === id && r.guest.value.trim() === targetGuest);
+    const existing = rows.find((r) => rowAppId(r) === canonicalAppId(id) && r.guest.value.trim() === targetGuest);
     if (existing) {
       if (appName && existing.appName !== appName) {
         setAppName(existing, appName);
@@ -1846,10 +1855,10 @@ export function makeAppTable(opts: AppTableOptions = {}): AppTableHandle {
   function putApps(list: AppTableRow[]): AppTableBulkPutResult {
     const result: AppTableBulkPutResult = { added: 0, filled: 0, existing: 0, ignored: 0 };
     // 数千件でも行ごとに全行を走査しないよう、既存行と空き行を先に索引化する。
-    const keyOf = (appId: string, guestId: string) => `${appId}::${guestId}`;
+    const keyOf = (appId: string, guestId: string) => `${canonicalAppId(appId)}::${guestId}`;
     const existingByKey = new Map<string, AppTableRowEntry>();
     for (const r of rows) {
-      const id = r.app.value.trim();
+      const id = rowAppId(r);
       const key = keyOf(id, r.guest.value.trim());
       if (id && !existingByKey.has(key)) existingByKey.set(key, r);
     }
@@ -1902,7 +1911,7 @@ export function makeAppTable(opts: AppTableOptions = {}): AppTableHandle {
     first: () => {
       const r = rows[0];
       if (!r) return { appId: '', guestId: '' };
-      const row: AppTableRow = { appId: normalizeIdInputText(r.app.value).trim(), guestId: normalizeIdInputText(r.guest.value).trim() };
+      const row: AppTableRow = { appId: rowAppId(r), guestId: normalizeIdInputText(r.guest.value).trim() };
       if (r.appName) row.appName = r.appName;
       return row;
     },

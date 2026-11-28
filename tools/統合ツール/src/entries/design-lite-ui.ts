@@ -18,7 +18,7 @@ import {
 import { pickAllSettingsBundles } from '../settingsBundleImport.js';
 import { readSettingsZip } from '../settingsZipImport.js';
 import { looksLikeZip } from '../archive/zip-read.js';
-import { extractAppNameFromBundle } from '../utils.js';
+import { canonicalAppId, extractAppNameFromBundle } from '../utils.js';
 import {
   createLitePanel,
   makeRow,
@@ -100,8 +100,9 @@ export function mountDesignLitePanel() {
   const importedBundles = new Map<string, any>();
   const importedSlotBundles = new Map<number, any>();
 
+  // アプリIDは先頭の 0 を外してそろえる（対象アプリ表の「07」と、以前の版で保存した設定JSONの「07」を App 7 と同じにする）
   const storeImportedBundle = (b: any, slotIndex?: number) => {
-    const appId = String(b?.appId || '').trim();
+    const appId = canonicalAppId(String(b?.appId || '').trim());
     if (!appId) return '';
     const guestId = String((b as any)?.guestId || '').trim();
     importedBundles.set(`${appId}::${guestId}`, b);
@@ -115,12 +116,12 @@ export function mountDesignLitePanel() {
   };
 
   const findImportedBundle = (appId: string, guestId = '', slotIndex?: number): any => {
-    const id = String(appId || '').trim();
+    const id = canonicalAppId(String(appId || '').trim());
     const g = String(guestId || '').trim();
     if (!id) return null;
     if (slotIndex !== undefined && importedSlotBundles.has(slotIndex)) {
       const slotBundle = importedSlotBundles.get(slotIndex);
-      const slotAppId = String(slotBundle?.appId || '').trim();
+      const slotAppId = canonicalAppId(String(slotBundle?.appId || '').trim());
       const slotGuestId = String(slotBundle?.guestId || '').trim();
       if (slotAppId === id && (!g || !slotGuestId || slotGuestId === g)) {
         return slotBundle;
@@ -135,7 +136,7 @@ export function mountDesignLitePanel() {
   const appNameLookup = (): Record<string, string> => {
     const map: Record<string, string> = {};
     importedBundles.forEach((b) => {
-      const id = String(b?.appId || '').trim();
+      const id = canonicalAppId(String(b?.appId || '').trim());
       const g = String((b as any)?.guestId || '').trim();
       const n = extractAppNameFromBundle(b);
       if (id && n) {
@@ -203,7 +204,7 @@ export function mountDesignLitePanel() {
       const seenKeys = new Set<string>();
       const duplicated = new Set<string>();
       for (const b of bundles) {
-        const appId = String(b?.appId || '').trim();
+        const appId = canonicalAppId(String(b?.appId || '').trim());
         if (!appId) { missingAppId += 1; continue; }
         const guestId = String((b as any)?.guestId || '').trim();
         const label = `#${appId}${guestId ? `(guest:${guestId})` : ''}`;
