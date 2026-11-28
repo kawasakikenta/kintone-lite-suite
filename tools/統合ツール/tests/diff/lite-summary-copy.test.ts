@@ -78,6 +78,13 @@ describe('差分比較: 結果の要約をコピー', () => {
     const both = buildLiteDiffSummaryText(cache(rows, { partialIssues: [omitted, body] }));
     expect(both).toContain('1 件は本文を比較できず fileKey だけで比較しました（本文内容は未検証です）。JS/CSS設定（比較先）: big.js');
     expect(both).toContain('プラグイン(※)（比較元）: プラグインの設定値は含めずに保存しています');
+    // 差分 0 件で、不完全の理由が一部未検証だけのときは、無い取得失敗・件数上限の解消を促さない
+    const onlyPartial = buildLiteDiffSummaryText(cache([], { partialIssues: [omitted] }));
+    expect(onlyPartial).toContain('結果: 比較結果は不完全です。差分なしとは判断できません。下の注意の範囲は確認できていません。');
+    expect(onlyPartial).not.toContain('取得失敗または件数上限');
+    expect(buildLiteDiffSummaryText(cache([], {
+      fetchIssues: [{ sectionKey: 'viewSettings', section: 'ビュー設定', side: 'target', message: '権限がありません。' }]
+    }))).toContain('差分なしとは判断できません。取得失敗または件数上限を解消して再比較してください。');
   });
 
   it('差分が無いときは一致と示し、セクション別の行を出さない', () => {

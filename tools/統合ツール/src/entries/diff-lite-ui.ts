@@ -1427,8 +1427,14 @@ function liteDiffVerdict(cache: DiffCache) {
     : (hasNoticeOnlyChanges
       ? `状態名の変更候補が ${counts.displayOnly} 件見つかりました`
       : (counts.actual === 0 ? '選択した設定に差分はありません' : `差分が ${counts.actual} 件見つかりました`));
+  // 一部未検証（JS/CSS の本文・プラグインの設定値を含めない設定JSONなど）だけのときは、無い取得失敗・件数上限の解消を促さない
+  const fixableIncomplete = (cache.fetchIssues || []).length > 0 || hasIncompleteActualDiffTruncation(cache.truncation);
   const text = incomplete
-    ? (counts.actual ? `取得できた範囲では ${counts.actual} 件の差分があります。警告内容を確認してください。` : '差分なしとは判断できません。取得失敗または件数上限を解消して再比較してください。')
+    ? (counts.actual
+      ? `取得できた範囲では ${counts.actual} 件の差分があります。警告内容を確認してください。`
+      : (fixableIncomplete
+        ? '差分なしとは判断できません。取得失敗または件数上限を解消して再比較してください。'
+        : '差分なしとは判断できません。下の注意の範囲は確認できていません。'))
     : (hasNoticeOnlyChanges
       ? '参照先の連動変更をまとめた表示用通知です。削除・追加としては数えていません。内容を確認してください。'
       : (counts.actual === 0
