@@ -245,14 +245,17 @@ export async function writeInChunks<T>(
     try {
       await writeChunk(chunk, Math.floor(i / size));
     } catch (error) {
-      const details = describeKintoneRecordErrors(error, i, describeItem, describeField);
       const unconfirmed = isUnconfirmedWriteFailure(error);
+      // 行ごとの拒否の詳細は、kintone が拒否した（塊が取り消された）ときだけ示す。kintone のエラーコードの無い失敗（中継装置の JSON の errors など）を
+      // 「このチャンクは全体が取り消されています」と並べると、「書き込まれたかどうか確認できません」と食い違う。
+      const details = unconfirmed ? [] : describeKintoneRecordErrors(error, i, describeItem, describeField);
       const chunkSpan = unconfirmed && describeItem ? { first: describeItem(i), last: describeItem(i + chunk.length - 1) } : undefined;
       const wrapped = new Error(describeBatchWriteFailure(label, { done, from: i + 1, to: i + chunk.length, total: items.length, unconfirmed, checkBeforeRetry, chunkSpan }, error, details));
       (wrapped as any).partial = { done, from: i + 1, to: i + chunk.length, total: items.length, ...(unconfirmed ? { unconfirmed } : {}) };
       (wrapped as any).original = error;
-      // 画面（ステータス）に先頭の数件を出すための、全体での行番号・フィールド名つきの行（kintoneErrorDetail.ts の kintoneErrorDetailsOf）
-      if (details.length) (wrapped as any).kintoneErrorDetails = details;
+      // 画面（ステータス）に先頭の数件を出すための、全体での行番号・フィールド名つきの行（kintoneErrorDetail.ts の kintoneErrorDetailsOf）。
+      // 空でも持たせる（kintoneErrorDetailsOf が元のエラーの errors まで降りて、確認できない塊の errors を拒否の行として出さないように）。
+      (wrapped as any).kintoneErrorDetails = details;
       throw wrapped;
     }
     done += chunk.length;

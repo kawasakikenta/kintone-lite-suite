@@ -381,6 +381,26 @@ function register(scenario, ctx) {
     ok('要求ID だけの JSON のエラーは kintone の拒否と見なさず、書き込まれた可能性を示して件数の確認を促す（二重登録なし）');
   });
 
+  // kintone のエラーコードの無い失敗の errors（中継装置の JSON）を、kintone の行ごとの拒否として「エラーの詳細（このチャンクは全体が取り消されています）」に並べ、
+  // ステータスにも「CSV 2行目・件名［title］: …」と出していた。「書き込まれたかどうか確認できません」と食い違い、取り消されたと読んで再実行すると二重に登録する。
+  scenario('import: 中継装置の JSON に errors があっても、確認できない塊を「全体が取り消されています」と示さない', async () => {
+    await reset({ currentApp: 105 });
+    await appInput().fill('105');
+    await pickAction('CSVからレコードを追加');
+    const lines = [header];
+    for (let i = 1; i <= 3; i += 1) lines.push(validRow(i));
+    await importFile('gateway-errors.csv', lines.join('\n'));
+    await page.evaluate(() => { window.__k.failNext.push({ kind: 'gateway-json-errors-after-commit', match: '/records.json' }); });
+    await confirmAndRun('CSVからレコードを追加');
+    assert.equal((await recordsOf(105)).length, 3, '確定済みの 3 件（応答だけ届かなかった）');
+    const shown = await statusText();
+    const text = `${shown}\n${await logText()}`;
+    assert.match(text, /kintone に書き込まれたかどうか確認できません/, text);
+    assert.match(shown, /書き込まれたか未確認/, shown);
+    assert.doesNotMatch(text, /全体が取り消されています/, `確認できない塊を「取り消された」と言わない: ${text}`);
+    assert.doesNotMatch(shown, /CSV 2行目・件名|upstream unavailable/, `中継装置の errors を拒否された行としてステータスに出さない: ${shown}`);
+    ok('中継装置の JSON の errors は、確認できない塊の「取り消された行」として示さない');
+  });
 
   // ---------------------------------------------------------------------------
   // ステータス更新

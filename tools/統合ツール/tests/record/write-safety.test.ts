@@ -3,6 +3,7 @@ import { apiGet, apiPost } from '../../src/api';
 import { kusConfirm } from '../../src/utils';
 import { isCalendarDate, isValidCsvDate, isValidCsvDateTime, parseCsvText, planCsvImport } from '../../src/tabs/record-csv-import';
 import { describeBatchWriteFailure, describeKintoneRecordErrors, isUnconfirmedWriteFailure, writeInChunks } from '../../src/tabs/record-query';
+import { kintoneErrorDetailsOf } from '../../src/kintoneErrorDetail';
 import { runCsvImportBatchStandalone, runRecordAppBatchStandalone, runRecordCopyStandalone } from '../../src/tabs/record-standalone';
 
 vi.mock('../../src/api', async original => ({ ...await original<typeof import('../../src/api')>(), apiGet: vi.fn(), apiPost: vi.fn(), fetchRecordsByQuery: vi.fn() }));
@@ -128,6 +129,25 @@ describe('a chunk whose response never arrived is reported as unconfirmed', () =
     expect(error.message).not.toContain('書き込まれたかどうか確認できません');
     expect(error.partial.unconfirmed).toBeUndefined();
     expect(describeBatchWriteFailure('x', { done: 0, from: 1, to: 3, total: 3 }, rejection)).not.toContain('確認できません');
+  });
+
+  // kintone のエラーコードの無い失敗（中継装置の JSON に errors のオブジェクトがある、など）は、書き込まれたか確認できない塊として扱う。
+  // その errors を kintone の項目ごとの拒否として「エラーの詳細（このチャンクは全体が取り消されています）」に並べ、ステータスにも出すと、
+  // 「書き込まれたかどうか確認できません」と食い違う（取り消されたと読んで再実行すると二重に登録する）。
+  it('does not list the errors of a failure without a kintone error code as rejected rows of the chunk', async () => {
+    const gateway = { message: 'Bad Gateway', errors: { 'records[0].title.value': { messages: ['upstream unavailable'] } } };
+    const error: any = await writeInChunks([1, 2, 3], 'CSV取込', async () => { throw gateway; }, undefined, 100, index => `CSV ${index + 2}行目`).catch(caught => caught);
+    expect(error.partial.unconfirmed).toBe(true);
+    expect(error.message).toContain('kintone に書き込まれたかどうか確認できません');
+    expect(error.message).not.toContain('全体が取り消されています');
+    expect(error.message).not.toContain('CSV 2行目・title: upstream unavailable');
+    expect(kintoneErrorDetailsOf(error)).toEqual([]);
+    const batch: any = await runRecordAppBatchStandalone('7', async () => { throw error; }, status).catch(caught => caught);
+    expect(kintoneErrorDetailsOf(batch)).toEqual([]);
+    // kintone が拒否した塊（エラーコードあり）は従来どおり、行とフィールドを示す
+    const rejected: any = await writeInChunks([1, 2, 3], 'CSV取込', async () => { throw rejection; }, undefined, 100, index => `CSV ${index + 2}行目`).catch(caught => caught);
+    expect(kintoneErrorDetailsOf(rejected)).toEqual(['CSV 2行目・title: 必須です。']);
+    expect(rejected.message).toContain('エラーの詳細（このチャンクは全体が取り消されています）');
   });
 
   it('shows the uncertainty in the multi-app summary too', async () => {
