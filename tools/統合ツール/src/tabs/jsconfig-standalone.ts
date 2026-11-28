@@ -123,6 +123,21 @@ export function renderCustomizeResultHtml(data) {
 }
 
 /** アプリID・ゲストIDは API の URL / クエリに入るため、数字だけを受け付ける。 */
+/**
+ * 反映先のプレビューから取得した JSON なら、取得時の revision（競合検出の基準）。別のアプリ・本番から取得した JSON、取得元が分からない JSON なら空文字。
+ * 「7」と「07」は同じアプリ（kintone はアプリIDを数値として読む）。文字のまま比べると、「7」で読み込んで「07」へ反映したときに基準を使わず、取得後の別の更新を黙って上書きする。
+ */
+export function originBaseRevision(
+  origin: { appId?: string; guestId?: string; preview?: boolean; revision?: string } | null | undefined,
+  targetAppId: string,
+  targetGuestId: string
+): string {
+  if (!origin || !origin.preview || !origin.revision) return '';
+  const sameApp = canonicalAppId(String(origin.appId || '').trim()) === canonicalAppId(String(targetAppId || '').trim());
+  const sameGuest = String(origin.guestId || '').trim() === String(targetGuestId || '').trim();
+  return sameApp && sameGuest ? String(origin.revision) : '';
+}
+
 export function assertNumericAppAndGuestId(appId: string, guestId: string, appLabel = 'アプリID'): void {
   if (!/^\d+$/.test(appId)) throw new Error(`${appLabel}は数値（半角数字）で入力してください`);
   if (guestId && !/^\d+$/.test(guestId)) throw new Error('ゲストスペースIDは半角数字で入力してください');
