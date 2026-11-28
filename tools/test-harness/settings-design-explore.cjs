@@ -114,6 +114,85 @@ const SECRETS = ['sk-live-EXAMPLE-SECRET-0001', 'SECRETSECRET', 'tok_live_SECRET
 const hasSecret = text => SECRETS.filter(secret => String(text).includes(secret));
 const hasPluginSecret = text => hasSecret(text).filter(secret => !secret.startsWith('tok_live'));
 
+/** いまフォーカスのある要素（id・href・タグ名のどれか。body なら BODY）。 */
+const focusedOf = page => page.evaluate(() => { const el = document.activeElement; return !el || el === document.body ? 'BODY' : (el.id || el.getAttribute('href') || el.tagName); });
+/** 読み上げに出る（Chrome のアクセシビリティツリーで無視されていない）見出し・リンクの数と、本文（main）が出るか。 */
+async function exposedToReader(cdp) {
+  const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+  const live = nodes.filter(node => !node.ignored);
+  const count = role => live.filter(node => node.role?.value === role).length;
+  return { headings: count('heading'), links: count('link'), main: count('main') > 0 };
+}
+/**
+ * 設計書 HTML の目次の引き出し（開いた状態から始める）。開くと中の先頭の項目へ移り、Tab・Shift+Tab は引き出しの中で回り、
+ * 背面（操作バー・本文）へは移れず、読み上げにも出ない。閉じたら開いたボタンへ戻る（Esc・×・幕）。
+ * 目次の項目を選んで閉じたときは、移った先の見出しへ移り、次の Tab はそこから本文を進む。
+ */
+async function checkTocDrawerFocus(page, cdp, toggle, width, shot) {
+  const isOpen = () => page.evaluate(() => document.documentElement.classList.contains('toc-open'));
+  const open = async () => { await toggle.click(); await page.waitForTimeout(300); assert.equal(await isOpen(), true, `HTML ${width}px: 目次の引き出しが開く`); };
+  const stops = await page.locator('#toc').evaluate(toc => [...toc.querySelectorAll('a[href], button')].filter(el => el.getClientRects().length > 0).map(el => el.id || el.getAttribute('href')));
+  const n = stops.length;
+  assert.ok(n > 3 && stops[0] === 'toc-close', `HTML ${width}px: 引き出しの最初の操作は閉じるボタン（${stops.join(' ')}）`);
+  assert.equal(await focusedOf(page), stops[1], `HTML ${width}px: 開くと、目次の先頭の項目へフォーカスが移る`);
+  const forward = [];
+  for (let i = 0; i <= n; i += 1) { await page.keyboard.press('Tab'); forward.push(await focusedOf(page)); }
+  assert.deepEqual(forward, Array.from({ length: n + 1 }, (_, i) => stops[(i + 2) % n]), `HTML ${width}px: Tab は引き出しの中で回り、最後の項目の次は閉じるボタン（背面へ移らない）`);
+  const backward = [];
+  for (let i = 0; i <= n; i += 1) { await page.keyboard.press('Shift+Tab'); backward.push(await focusedOf(page)); }
+  assert.deepEqual(backward, Array.from({ length: n + 1 }, (_, i) => stops[(((2 - i - 1) % n) + n) % n]), `HTML ${width}px: Shift+Tab も引き出しの中で回り、閉じるボタンの前は最後の項目`);
+  assert.deepEqual(await exposedToReader(cdp), { headings: 0, links: n - 1, main: false }, `HTML ${width}px: 開いている間は、背面（操作バー・本文）が読み上げに出ない`);
+  // Esc で閉じて、開いたボタンへ戻る。背面は読み上げに戻る
+  await page.keyboard.press('Escape');
+  assert.equal(await focusedOf(page), 'toc-toggle', `HTML ${width}px: Esc で閉じて、開いたボタンへ戻る`);
+  await page.locator('#toc').waitFor({ state: 'hidden', timeout: 3000 });
+  const closed = await exposedToReader(cdp);
+  assert.ok(closed.main && closed.headings > 0, `HTML ${width}px: 閉じると本文が読み上げに戻る ${JSON.stringify(closed)}`);
+  // 幕（引き出しの外）を押して閉じる
+  await open();
+  await page.mouse.click(width - 15, 500);
+  await page.waitForFunction(() => !document.documentElement.classList.contains('toc-open'), null, { timeout: 3000 });
+  assert.equal(await focusedOf(page), 'toc-toggle', `HTML ${width}px: 幕を押して閉じると、開いたボタンへ戻る`);
+  // × で閉じる（先頭の項目から Shift+Tab で閉じるボタンへ）
+  await open();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await focusedOf(page), 'toc-close', `HTML ${width}px: 先頭の項目から Shift+Tab で閉じるボタンへ`);
+  await page.keyboard.press('Enter');
+  assert.equal(await isOpen(), false, `HTML ${width}px: × で閉じる`);
+  assert.equal(await focusedOf(page), 'toc-toggle', `HTML ${width}px: × で閉じると、開いたボタンへ戻る`);
+  // 目次の項目を選んで閉じる: 移った先の見出しへ
+  await open();
+  await page.locator('#toc a[href="#sec-processSettings"]').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.id === 'h-processSettings', null, { timeout: 3000 }).catch(() => {});
+  assert.deepEqual(
+    await page.evaluate(() => ({ open: document.documentElement.classList.contains('toc-open'), hash: location.hash, focused: document.activeElement?.id || document.activeElement?.tagName })),
+    { open: false, hash: '#sec-processSettings', focused: 'h-processSettings' },
+    `HTML ${width}px: 目次の項目を選ぶと閉じて、移った先の見出しへフォーカスが移る`
+  );
+  // なめらかなスクロールが終わるのを待つ（長い設計書では 1 秒を超える）
+  for (let i = 0, last = -1; i < 40; i += 1) { const y = await page.evaluate(() => window.scrollY); if (y === last) break; last = y; await page.waitForTimeout(150); }
+  const place = await page.evaluate(() => {
+    const heading = document.getElementById('h-processSettings').getBoundingClientRect();
+    const bar = document.querySelector('.topbar').getBoundingClientRect();
+    return { belowBar: heading.top >= bar.bottom - 1, inView: heading.bottom <= window.innerHeight };
+  });
+  assert.deepEqual(place, { belowBar: true, inView: true }, `HTML ${width}px: 移った先の見出しは操作バーの下に見えている`);
+  await shot(`${width}-toc-link`);
+  await page.keyboard.press('Tab');
+  assert.deepEqual(
+    await page.evaluate(() => { const el = document.activeElement; return { inMain: !!el?.closest('main'), after: !!(document.getElementById('h-processSettings').compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) }; }),
+    { inMain: true, after: true },
+    `HTML ${width}px: 次の Tab は、移った先から本文を進む`
+  );
+  // 開いたまま 1024px 以上へ広げると閉じて、背面の inert も外す
+  await open();
+  await page.setViewportSize({ width: 1440, height: 844 });
+  await page.waitForFunction(() => !document.documentElement.classList.contains('toc-open'), null, { timeout: 3000 }).catch(() => {});
+  assert.deepEqual(await page.evaluate(() => ({ open: document.documentElement.classList.contains('toc-open'), inert: document.querySelectorAll('[inert]').length })), { open: false, inert: 0 }, `HTML ${width}px → 1440px: 開いたまま広げると閉じて、背面を操作できる`);
+  await page.setViewportSize({ width, height: 844 });
+}
+
 async function main() {
   if (process.argv.includes('--help')) { printHelp(); return; }
   for (const file of [SETTINGS_TOOL, DESIGN_TOOL]) if (!fs.existsSync(file)) throw new Error(`配布物が見つかりません: ${file}（npm run build で生成してください）`);
@@ -213,6 +292,7 @@ async function main() {
     await page.route('**/*', route => { const url = route.request().url(); if (url.startsWith('file:')) return route.continue(); requests.push(url); return route.abort(); });
     try {
       await page.goto(require('node:url').pathToFileURL(file).href);
+      const cdp = await context.newCDPSession(page);
       assert.equal(await page.evaluate(() => document.documentElement.classList.contains('js')), true, 'HTML: 埋め込んだスクリプトが CSP の下で動く');
       await page.screenshot({ path: path.join(OUT, `${name}-1440.png`) });
       // 絞り込み（フィールド名・コード。全角でも同じ）
@@ -235,6 +315,13 @@ async function main() {
       // 目次から移る・いま読んでいるセクションを目次で示す
       await page.locator('#toc').getByRole('link', { name: /プロセス管理/ }).click();
       await page.waitForFunction(() => document.querySelector('.toc a[aria-current="true"]')?.getAttribute('href') === '#sec-processSettings', null, { timeout: 5000 });
+      // 1024px 以上は引き出しにしない: 背面を inert にせず、目次の項目を選んでもフォーカスを見出しへ移さない（今までどおり）。Tab は目次から本文へ進む
+      assert.deepEqual(await page.evaluate(() => ({ inert: document.querySelectorAll('[inert]').length, heading: document.activeElement?.id === 'h-processSettings' })), { inert: 0, heading: false }, 'HTML 1440px: 目次の項目を選んだときの動きは今までどおり');
+      await page.locator('#toc a').last().focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => !!document.activeElement?.closest('main')), true, 'HTML 1440px: Tab は目次から本文へ進む');
+      const wide = await exposedToReader(cdp);
+      assert.ok(wide.main && wide.headings > 0, `HTML 1440px: 本文が読み上げに出る ${JSON.stringify(wide)}`);
       // 配色: OS の設定に従い、ボタンで切り替える（保存しない）
       await page.emulateMedia({ colorScheme: 'dark' });
       const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -277,9 +364,7 @@ async function main() {
           const box = await page.locator('#toc').boundingBox();
           assert.ok(box && box.x >= 0 && box.x + box.width <= width + 1, `HTML 390px: 目次が画面内に開く ${JSON.stringify(box)}`);
           await page.screenshot({ path: path.join(OUT, `${name}-390-toc.png`) });
-          await page.keyboard.press('Escape');
-          assert.equal(await page.evaluate(() => document.activeElement?.id), 'toc-toggle', 'HTML 390px: Esc で閉じて、開いたボタンへ戻る');
-          await page.locator('#toc').waitFor({ state: 'hidden', timeout: 3000 });
+          await checkTocDrawerFocus(page, cdp, toggle, width, label => page.screenshot({ path: path.join(OUT, `${name}-${label}.png`) }));
           await page.locator('#sec-fieldSettings').scrollIntoViewIfNeeded();
           await page.screenshot({ path: path.join(OUT, `${name}-390-fields.png`) });
         }

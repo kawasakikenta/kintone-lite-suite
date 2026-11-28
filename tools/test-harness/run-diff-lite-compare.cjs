@@ -300,6 +300,25 @@ function collectPageErrors(page, label) {
   return errors;
 }
 
+/** 読み上げに出ている（Chrome のアクセシビリティツリーで無視されていない）見出し・操作のうち、selector の外にあるもの。 */
+async function exposedOutside(page, selector) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const roles = new Set(['heading', 'button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'tab']);
+    const outside = [];
+    for (const node of nodes) {
+      if (node.ignored || !node.backendDOMNodeId || !roles.has(node.role?.value)) continue;
+      const { object } = await cdp.send('DOM.resolveNode', { backendNodeId: node.backendDOMNodeId });
+      const { result } = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: 'function (selector) { return !this.closest || !this.closest(selector); }', arguments: [{ value: selector }], returnByValue: true });
+      if (result.value) outside.push(`${node.role.value}: ${String(node.name?.value || '').slice(0, 24)}`);
+    }
+    return outside;
+  } finally {
+    await cdp.detach();
+  }
+}
+
 async function firstVisibleLocator(locator) {
   const count = await locator.count();
   for (let index = 0; index < count; index += 1) {
@@ -1607,6 +1626,9 @@ async function captureReport(context, variant, reportFile, outDir) {
     assert.equal(drawerState.coversViewportEdge, true, 'after: mobile drawer does not cover the viewport edge');
     assert.equal(drawerState.toastAboveDrawer, false, 'after: mobileトーストが開いたドロワーより前面に出ています');
     assert.equal(drawerState.horizontalOverflow, false, 'after: opened mobile drawer creates horizontal overflow');
+    // 開いている間は、引き出しの外（見出し・本文・引き出しの見出しの行）が読み上げに出ない（背景の幕の「閉じる」だけは残る）
+    const exposedBehindDrawer = await exposedOutside(page, '#sidebarPanels, #sidebarBackdrop');
+    assert.deepEqual(exposedBehindDrawer, [], `after: 開いた引き出しの外が読み上げに出ています（${exposedBehindDrawer.length} 件: ${exposedBehindDrawer.slice(0, 5).join(' / ')}）`);
     const drawerContentShift = contentFrameAfterDrawer.top - contentFrameBeforeDrawer.top;
     assert.ok(Math.abs(drawerContentShift) <= 2, `after: drawer open moved report content by ${drawerContentShift}px (${JSON.stringify({ before: contentFrameBeforeDrawer, after: contentFrameAfterDrawer })})`);
     const mobileDrawerClose = await firstVisibleLocator(page.locator('#mobileSidebarToggle'))
