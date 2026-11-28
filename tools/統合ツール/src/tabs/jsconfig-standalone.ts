@@ -621,7 +621,7 @@ export async function runApplyJsConfigStandalone(p, setStatus, setLogHtml) {
   ].filter(Boolean);
 
   setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc(logs.join('\n'))}</pre>`);
-  setStatus('JS/CSS設定反映完了');
+  setStatus('反映先プレビューへ JS/CSS 設定を反映しました');
   return { revision: pickRevision(res) };
 }
 
