@@ -40,6 +40,8 @@ export function recordTargetSummary(appIdsText: string, guestId: string, environ
     if (ids.length > 1) {
       return ['対象アプリ', `${ids.length}アプリ\n${summarizeList(ids.map((id) => connectionSummary(id, guest, environment)))}`];
     }
+    // 「7, 07」「07」は App 7 の 1 アプリへ実行する（parseRecordAppIds が先頭の 0 を外してまとめる）。入力のままにすると 2 アプリ・別のアプリに見える
+    if (ids.length === 1) return ['対象アプリ', connectionSummary(ids[0], guest, environment)];
   } catch { /* 入力の誤りは各操作の入力チェックが示すので、ここでは入力欄の内容をそのまま見せる */ }
   return ['対象アプリ', connectionSummary(text, guest, environment)];
 }
