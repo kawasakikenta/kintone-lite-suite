@@ -1465,6 +1465,24 @@ describe('diff/html export', () => {
     expect(html).toContain('本文未検証 1件');
   });
 
+  it('プラグインの設定値を含めない設定JSONの未検証を、JS/CSS の本文の未検証として説明しない', () => {
+    const sourceBundle = { appId: '1', guestId: '', preview: false, sections: { pluginSettings: { plugins: [] } }, meta: {} };
+    const targetBundle = { appId: '1', guestId: '', preview: false, sections: { pluginSettings: { plugins: [] } }, meta: {} };
+    const omitted = { sectionKey: 'pluginSettings', section: 'プラグイン(※)', side: 'source', message: 'プラグインの設定値は含めずに保存しています（プラグインの一覧だけです）', files: [] };
+    const html = buildDiffHtml(sourceBundle, targetBundle, [], ['pluginSettings'], '', { fetchIssues: [], partialIssues: [omitted], truncation: null });
+    const text = html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, ' ');
+    expect(text).toContain('一部未検証 1件');
+    expect(text).toContain('プラグインの設定値は含めずに保存しています');
+    expect(text).not.toContain('JS/CSS等の本文');
+    expect(text).not.toContain('fileKey 等で比較');
+    expect(extractInlineScript(html)).not.toContain('JS/CSS等の本文');
+    // JS/CSS の本文の未検証は、これまでどおりの文
+    const body = { sectionKey: 'customizeSettings', section: 'JS/CSS設定', side: 'target', message: 'oversize' };
+    const mixed = buildDiffHtml(sourceBundle, targetBundle, [], ['pluginSettings', 'customizeSettings'], '', { fetchIssues: [], partialIssues: [omitted, body], truncation: null });
+    expect(mixed).toContain('本文未検証 1件');
+    expect(mixed).toContain('一部未検証 1件');
+  });
+
   it.each([
     ['設定取得失敗', {
       fetchIssues: [{ sectionKey: 'fieldSettings', section: 'フィールド設定', side: 'source', message: '403' }],

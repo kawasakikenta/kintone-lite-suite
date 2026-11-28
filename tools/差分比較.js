@@ -5756,189 +5756,15 @@
     });
   }
 
-  // src/tabs/diff-standalone.ts
-  function warningInfoForStandalone(rows, fetchIssues, partialIssues = []) {
-    const diffCount = countActualDiffRows(rows || []);
-    const issueCount = (fetchIssues || []).length;
-    const partialIssueCount = partialIssues.length;
-    const total = diffCount + issueCount + partialIssueCount;
-    return { threshold: 0, diffCount, issueCount, partialIssueCount, total, exceeded: false };
-  }
-  function collectPartialComparisonIssues(sourceBundle, targetBundle) {
-    const issues = [];
-    const addSide = (bundle, side) => {
-      Object.entries(bundle?.sections || {}).forEach(([sectionKey, section]) => {
-        if (sourceBundle?.sections?.[sectionKey]?._fetchError || targetBundle?.sections?.[sectionKey]?._fetchError) return;
-        const partial = section?._partial;
-        const files = Array.isArray(partial?.files) ? [...partial.files] : [];
-        const fileIds = new Set(files.map((file) => JSON.stringify([String(file?.fileKey || ""), String(file?.fileName || "")])));
-        if (sectionKey === "customizeSettings") {
-          for (const platform of ["desktop", "mobile"]) {
-            for (const kind of ["js", "css"]) {
-              const items = section?.[platform]?.[kind];
-              if (!Array.isArray(items)) continue;
-              for (const item of items) {
-                if (item?.type !== "FILE" || typeof item._bodyText === "string") continue;
-                const fileName = String(item?.file?.name || "");
-                const fileKey = String(item?.file?.fileKey || "");
-                const fileId = JSON.stringify([fileKey, fileName]);
-                if (fileIds.has(fileId)) continue;
-                fileIds.add(fileId);
-                files.push({
-                  fileName,
-                  fileKey,
-                  reason: String(item?._bodyUnavailable || "missing-body"),
-                  detail: "ファイル本文を取得・読込できていないため、本文内容を比較できません",
-                  byteSize: Number(item?.file?.size || 0)
-                });
-              }
-            }
-          }
-        }
-        if (!partial && !files.length) return;
-        const sectionLabel2 = SECTION_DEFS.find((def) => def.key === sectionKey)?.label || sectionKey;
-        issues.push({
-          sectionKey,
-          section: sectionLabel2,
-          side,
-          message: String(partial?.message || "一部データを取得できず、代替情報で比較しました"),
-          files: files.map((file) => ({
-            fileName: String(file?.fileName || ""),
-            fileKey: String(file?.fileKey || ""),
-            reason: String(file?.reason || ""),
-            detail: String(file?.detail || ""),
-            byteSize: Number(file?.byteSize || 0)
-          }))
-        });
-      });
-    };
-    addSide(sourceBundle, "source");
-    addSide(targetBundle, "target");
-    return issues;
-  }
-  async function runDiffStandalone(opts) {
-    const onStatus = typeof opts.onStatus === "function" ? opts.onStatus : () => {
-    };
-    const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : () => {
-    };
-    const source = opts.source || {};
-    const target = opts.target || {};
-    const scopes = opts.scopes || [];
-    const ignoreKeys = opts.ignoreKeys != null ? String(opts.ignoreKeys) : "";
-    const includeSame = !!opts.includeSame;
-    const normalizationPresetState = opts.normalizationPresetState || {
-      viewOrder: false,
-      permissionOrder: false,
-      generalArrayOrder: false
-    };
-    if (!scopes.length) throw new Error("比較セクションを選択してください");
-    if (!opts.importedSourceBundle && !String(source.appId || "").trim()) {
-      throw new Error("比較元アプリIDを入力してください");
-    }
-    if (!opts.importedTargetBundle && !String(target.appId || "").trim()) {
-      throw new Error("比較先アプリIDを入力してください");
-    }
-    async function resolveSide(side) {
-      const imported = side === "source" ? opts.importedSourceBundle : opts.importedTargetBundle;
-      const params = side === "source" ? source : target;
-      if (imported) {
-        return pickSettingsBundle(imported, {
-          side,
-          appId: String(params.appId || "").trim(),
-          sections: scopes
-        });
-      }
-      return fetchBundle({
-        appId: String(params.appId || "").trim(),
-        guestId: String(params.guestId || "").trim(),
-        preview: !!params.preview,
-        sections: scopes,
-        onProgress: onProgress ? (progress, label) => {
-          onProgress(side, progress, label);
-        } : void 0
-      });
-    }
-    onStatus("比較元を取得中...");
-    const sourceBundle = deepClone(await resolveSide("source"));
-    if (typeof opts.onSourceBundle === "function") {
-      opts.onSourceBundle(deepClone(sourceBundle));
-    }
-    onStatus("比較先を取得中...");
-    const targetBundle = deepClone(await resolveSide("target"));
-    onStatus("差分計算中...");
-    const diffResult = computeDiffRows(sourceBundle, targetBundle, scopes, ignoreKeys, {
-      normalizationPresetState,
-      includeSame
-    });
-    const rows = enrichDiffRows(diffResult.rows, sourceBundle, targetBundle);
-    const fetchIssues = diffResult.fetchIssues || [];
-    const partialIssues = collectPartialComparisonIssues(sourceBundle, targetBundle);
-    const s = summarizeRows(rows);
-    const warning = warningInfoForStandalone(rows, fetchIssues, partialIssues);
-    const truncation = diffResult.truncation?.truncated ? diffResult.truncation : null;
-    const actualDiffTruncated = hasIncompleteActualDiffTruncation(truncation);
-    const matchingNotices = diffResult.matchingNotices || { items: [], omitted: 0 };
-    const noticeCount = matchingNotices.items.length + matchingNotices.omitted;
-    const incompleteNotes = [
-      actualDiffTruncated ? `差分上限 ${truncation?.diffLimit}件に到達` : "",
-      partialIssues.length ? `本文未検証 ${partialIssues.length}件` : ""
-    ].filter(Boolean);
-    const incompleteNote = incompleteNotes.length ? ` / ⚠ 結果は不完全（${incompleteNotes.join(" / ")}）` : "";
-    const droppedSame = Number(truncation?.droppedSame || 0);
-    const sameOmissionNote = droppedSame > 0 ? ` / 同一証跡 ${droppedSame}件を上限により省略${actualDiffTruncated ? "" : "（実差分の走査は完了）"}` : "";
-    const noticeNote = noticeCount > 0 ? ` / 対応付けの注意 ${noticeCount}件` : "";
-    const statusLine = `差分比較完了: 差分 ${countActualDiffRows(rows)}件 / 同一 ${s.same}件 / 取得失敗 ${fetchIssues.length}件 / 一部未検証 ${partialIssues.length}件${warning.exceeded ? ` / 警告 ${warning.total}>=${warning.threshold}` : ""}${incompleteNote}${sameOmissionNote}${noticeNote} (追加:${s.added} / 削除:${s.removed} / 内容変更:${s.changed - s.moved} / 移動:${s.moved})`;
-    onStatus(statusLine);
-    return {
-      rows,
-      fetchIssues,
-      partialIssues,
-      sourceBundle,
-      targetBundle,
-      truncation,
-      matchingNotices,
-      summary: {
-        text: statusLine,
-        counts: s,
-        warning
-      }
-    };
-  }
+  // src/diff/filter.ts
+  var SECTION_LABEL_BY_KEY = new Map(
+    SECTION_DEFS.map((s) => [s.key, s.label])
+  );
 
   // src/ui/dialog.ts
   var root = null;
   function setRootElement(el) {
     root = el;
-  }
-
-  // src/handlers/diffFocus.ts
-  function extractAppIdFromInput(value) {
-    const raw = normalizeIdInputText(value).trim();
-    if (!raw) return "";
-    if (/^\d+$/.test(raw)) return raw;
-    let decoded = raw;
-    try {
-      decoded = decodeURIComponent(raw);
-    } catch (e) {
-    }
-    const queryMatch = decoded.match(/[?&]app=(\d+)(?:[&#]|$)/i);
-    if (queryMatch) return queryMatch[1];
-    const guestPathMatch = decoded.match(/\/k\/guest\/\d+\/(\d+)(?:[/?#]|$)/i);
-    if (guestPathMatch) return guestPathMatch[1];
-    const pathMatch = decoded.match(/\/k\/(\d+)(?:[/?#]|$)/i);
-    if (pathMatch) return pathMatch[1];
-    return "";
-  }
-  function extractGuestIdFromInput(value) {
-    const raw = normalizeIdInputText(value).trim();
-    if (!raw) return "";
-    let decoded = raw;
-    try {
-      decoded = decodeURIComponent(raw);
-    } catch (e) {
-    }
-    const guestPathMatch = decoded.match(/\/k\/guest\/(\d+)(?:\/|[?#]|$)/i);
-    return guestPathMatch ? guestPathMatch[1] : "";
   }
 
   // src/diff/category-view.ts
@@ -6813,6 +6639,15 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
     }
     return stringifyForDiff(value);
   }
+  function isCustomizeBodyPartialIssue(issue) {
+    return String(issue?.sectionKey || "") === "customizeSettings";
+  }
+  function partialIssueCountLabels(issues) {
+    const list = Array.isArray(issues) ? issues : [];
+    const body = list.filter(isCustomizeBodyPartialIssue).length;
+    const other = list.length - body;
+    return [body ? `本文未検証 ${body}件` : "", other ? `一部未検証 ${other}件` : ""].filter(Boolean);
+  }
   function getDiffExportContentLabel(mode) {
     return mode === "withCompared" ? "比較設定込み（取扱注意）" : "差分行のみ（全設定は未収録）";
   }
@@ -7339,6 +7174,8 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
     const redactedSensitiveSections = [...new Set(exportRows.filter((row) => isSensitiveSameDiffRow(row)).map((row) => String(row.sectionKey || "")).filter(Boolean))];
     const fetchIssues = Array.isArray(options.fetchIssues) ? options.fetchIssues : [];
     const partialIssues = Array.isArray(options.partialIssues) ? options.partialIssues : [];
+    const bodyPartialIssues = partialIssues.filter(isCustomizeBodyPartialIssue);
+    const otherPartialIssues = partialIssues.filter((issue) => !isCustomizeBodyPartialIssue(issue));
     const warning = options.warning || { threshold: 0, exceeded: false, total: withSameSections.length + fetchIssues.length };
     const KUC_REPORT_VERSION = "1.24.0";
     const engineTruncation = options.truncation || null;
@@ -7359,7 +7196,8 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
     const incompleteComparisonWarnings = [
       actualDiffTruncation ? `差分検出が上限 ${Number(actualDiffTruncation.diffLimit || 0)} 件で打ち切られています。未検出の差分が存在します。${truncationRangeSummary ? ` ${truncationRangeSummary}` : ""}` : "",
       fetchIssues.length ? `設定取得に ${fetchIssues.length} 件失敗しています。取得失敗セクションは比較できていません。` : "",
-      partialIssues.length ? `JS/CSS等の本文取得に ${partialIssues.length} 件の未検証があります。該当項目は本文ではなく fileKey 等で比較されています。` : "",
+      bodyPartialIssues.length ? `JS/CSS等の本文取得に ${bodyPartialIssues.length} 件の未検証があります。該当項目は本文ではなく fileKey 等で比較されています。` : "",
+      otherPartialIssues.length ? `設定の一部だけを比較した項目が ${otherPartialIssues.length} 件あります（残りは未検証です）。` : "",
       exportSelection.summary.truncated ? `HTML収録上限により表示用展開後の行が ${exportSelection.summary.omittedRows} 件省略されています。` : ""
     ].filter(Boolean);
     const visibleStateRenameNoticeCount = withSameSections.filter((row) => row?._stateRenameNotice).length;
@@ -7523,7 +7361,8 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
       reportMeta.truncated ? `<div class="warn">${reportMeta.rowSelection.categories.actualDiff.omitted ? "⚠ <b>収録上限により実差分も省略されているため、このレポートは不完全です。</b> " : "※ 実差分を優先して収録しました。"}表示用展開後 ${reportMeta.rowSelection.expandedRows} 件のうち ${reportMeta.rowSelection.renderedRows} 件を収録し、${reportMeta.rowSelection.omittedRows} 件を省略しました（省略: 実差分 ${reportMeta.rowSelection.categories.actualDiff.omitted} 件 / 表示専用の補助行 ${reportMeta.rowSelection.categories.displayOnly.omitted} 件 / 同一行 ${reportMeta.rowSelection.categories.same.omitted} 件）。</div>` : "",
       actualDiffTruncation ? `<div class="warn">⚠ 差分件数が上限（${actualDiffTruncation.diffLimit}件）に達したため、超過分は検出されておらずこのレポートに含まれていません。${partialTruncationLabels.length ? `<b>部分走査・総件数不明（表示件数は下限）: ${partialTruncationLabels.map((label) => esc(label)).join("・")}。</b>` : ""}${unscannedTruncationLabels.length ? `<b>未走査・件数不明: ${unscannedTruncationLabels.map((label) => esc(label)).join("・")}。</b>` : ""}${completeKnownTruncationLabels.length ? `<b>走査完了・未収録件数既知: ${completeKnownTruncationLabels.map((label) => esc(label)).join("・")}。</b>` : ""}<b>このレポートは不完全です。</b>無視キーやセクション絞り込みで差分を減らして再比較してください。</div>` : "",
       engineTruncation && !actualDiffTruncation && Number(engineTruncation.droppedSame || 0) > 0 ? `<div class="warn">ℹ 同一証跡は上限 ${Number(engineTruncation.sameLimit || 0)} 件まで収録し、${Number(engineTruncation.droppedSame || 0)} 件を省略しました。実差分の検出結果は完全です。</div>` : "",
-      partialIssues.length ? `<div class="warn">⚠ <b>本文未検証 ${partialIssues.length}件</b> — JS/CSS等の本文を取得できなかったため、該当項目は本文ではなく fileKey 等で比較しています。${partialIssues.map((issue) => `<div class="msg">${esc(issue.section || issue.sectionKey || "-")} / ${esc(getIssueSideLabel(issue.side))}: ${esc(issue.message || issue.reason || "本文を取得できませんでした")}</div>`).join("")}</div>` : "",
+      bodyPartialIssues.length ? `<div class="warn">⚠ <b>本文未検証 ${bodyPartialIssues.length}件</b> — JS/CSS等の本文を取得できなかったため、該当項目は本文ではなく fileKey 等で比較しています。${bodyPartialIssues.map((issue) => `<div class="msg">${esc(issue.section || issue.sectionKey || "-")} / ${esc(getIssueSideLabel(issue.side))}: ${esc(issue.message || issue.reason || "本文を取得できませんでした")}</div>`).join("")}</div>` : "",
+      otherPartialIssues.length ? `<div class="warn">⚠ <b>一部未検証 ${otherPartialIssues.length}件</b> — 設定の一部だけを比較しています（残りは未検証です）。${otherPartialIssues.map((issue) => `<div class="msg">${esc(issue.section || issue.sectionKey || "-")} / ${esc(getIssueSideLabel(issue.side))}: ${esc(withoutApiContextLines(issue.message || issue.reason || "一部データを取得できませんでした"))}</div>`).join("")}</div>` : "",
       fetchIssues.length ? `<details class="issue-box">
           <summary>API取得失敗 ${fetchIssues.length}件</summary>
           <table>
@@ -13458,10 +13297,184 @@ ${preparedReviewRows.reviewKeys.length ? `<div class="report-review-start" data-
 </html>`;
   }
 
-  // src/diff/filter.ts
-  var SECTION_LABEL_BY_KEY = new Map(
-    SECTION_DEFS.map((s) => [s.key, s.label])
-  );
+  // src/tabs/diff-standalone.ts
+  function warningInfoForStandalone(rows, fetchIssues, partialIssues = []) {
+    const diffCount = countActualDiffRows(rows || []);
+    const issueCount = (fetchIssues || []).length;
+    const partialIssueCount = partialIssues.length;
+    const total = diffCount + issueCount + partialIssueCount;
+    return { threshold: 0, diffCount, issueCount, partialIssueCount, total, exceeded: false };
+  }
+  function collectPartialComparisonIssues(sourceBundle, targetBundle) {
+    const issues = [];
+    const addSide = (bundle, side) => {
+      Object.entries(bundle?.sections || {}).forEach(([sectionKey, section]) => {
+        if (sourceBundle?.sections?.[sectionKey]?._fetchError || targetBundle?.sections?.[sectionKey]?._fetchError) return;
+        const partial = section?._partial;
+        const files = Array.isArray(partial?.files) ? [...partial.files] : [];
+        const fileIds = new Set(files.map((file) => JSON.stringify([String(file?.fileKey || ""), String(file?.fileName || "")])));
+        if (sectionKey === "customizeSettings") {
+          for (const platform of ["desktop", "mobile"]) {
+            for (const kind of ["js", "css"]) {
+              const items = section?.[platform]?.[kind];
+              if (!Array.isArray(items)) continue;
+              for (const item of items) {
+                if (item?.type !== "FILE" || typeof item._bodyText === "string") continue;
+                const fileName = String(item?.file?.name || "");
+                const fileKey = String(item?.file?.fileKey || "");
+                const fileId = JSON.stringify([fileKey, fileName]);
+                if (fileIds.has(fileId)) continue;
+                fileIds.add(fileId);
+                files.push({
+                  fileName,
+                  fileKey,
+                  reason: String(item?._bodyUnavailable || "missing-body"),
+                  detail: "ファイル本文を取得・読込できていないため、本文内容を比較できません",
+                  byteSize: Number(item?.file?.size || 0)
+                });
+              }
+            }
+          }
+        }
+        if (!partial && !files.length) return;
+        const sectionLabel2 = SECTION_DEFS.find((def) => def.key === sectionKey)?.label || sectionKey;
+        issues.push({
+          sectionKey,
+          section: sectionLabel2,
+          side,
+          message: String(partial?.message || "一部データを取得できず、代替情報で比較しました"),
+          files: files.map((file) => ({
+            fileName: String(file?.fileName || ""),
+            fileKey: String(file?.fileKey || ""),
+            reason: String(file?.reason || ""),
+            detail: String(file?.detail || ""),
+            byteSize: Number(file?.byteSize || 0)
+          }))
+        });
+      });
+    };
+    addSide(sourceBundle, "source");
+    addSide(targetBundle, "target");
+    return issues;
+  }
+  async function runDiffStandalone(opts) {
+    const onStatus = typeof opts.onStatus === "function" ? opts.onStatus : () => {
+    };
+    const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : () => {
+    };
+    const source = opts.source || {};
+    const target = opts.target || {};
+    const scopes = opts.scopes || [];
+    const ignoreKeys = opts.ignoreKeys != null ? String(opts.ignoreKeys) : "";
+    const includeSame = !!opts.includeSame;
+    const normalizationPresetState = opts.normalizationPresetState || {
+      viewOrder: false,
+      permissionOrder: false,
+      generalArrayOrder: false
+    };
+    if (!scopes.length) throw new Error("比較セクションを選択してください");
+    if (!opts.importedSourceBundle && !String(source.appId || "").trim()) {
+      throw new Error("比較元アプリIDを入力してください");
+    }
+    if (!opts.importedTargetBundle && !String(target.appId || "").trim()) {
+      throw new Error("比較先アプリIDを入力してください");
+    }
+    async function resolveSide(side) {
+      const imported = side === "source" ? opts.importedSourceBundle : opts.importedTargetBundle;
+      const params = side === "source" ? source : target;
+      if (imported) {
+        return pickSettingsBundle(imported, {
+          side,
+          appId: String(params.appId || "").trim(),
+          sections: scopes
+        });
+      }
+      return fetchBundle({
+        appId: String(params.appId || "").trim(),
+        guestId: String(params.guestId || "").trim(),
+        preview: !!params.preview,
+        sections: scopes,
+        onProgress: onProgress ? (progress, label) => {
+          onProgress(side, progress, label);
+        } : void 0
+      });
+    }
+    onStatus("比較元を取得中...");
+    const sourceBundle = deepClone(await resolveSide("source"));
+    if (typeof opts.onSourceBundle === "function") {
+      opts.onSourceBundle(deepClone(sourceBundle));
+    }
+    onStatus("比較先を取得中...");
+    const targetBundle = deepClone(await resolveSide("target"));
+    onStatus("差分計算中...");
+    const diffResult = computeDiffRows(sourceBundle, targetBundle, scopes, ignoreKeys, {
+      normalizationPresetState,
+      includeSame
+    });
+    const rows = enrichDiffRows(diffResult.rows, sourceBundle, targetBundle);
+    const fetchIssues = diffResult.fetchIssues || [];
+    const partialIssues = collectPartialComparisonIssues(sourceBundle, targetBundle);
+    const s = summarizeRows(rows);
+    const warning = warningInfoForStandalone(rows, fetchIssues, partialIssues);
+    const truncation = diffResult.truncation?.truncated ? diffResult.truncation : null;
+    const actualDiffTruncated = hasIncompleteActualDiffTruncation(truncation);
+    const matchingNotices = diffResult.matchingNotices || { items: [], omitted: 0 };
+    const noticeCount = matchingNotices.items.length + matchingNotices.omitted;
+    const incompleteNotes = [
+      actualDiffTruncated ? `差分上限 ${truncation?.diffLimit}件に到達` : "",
+      ...partialIssueCountLabels(partialIssues)
+    ].filter(Boolean);
+    const incompleteNote = incompleteNotes.length ? ` / ⚠ 結果は不完全（${incompleteNotes.join(" / ")}）` : "";
+    const droppedSame = Number(truncation?.droppedSame || 0);
+    const sameOmissionNote = droppedSame > 0 ? ` / 同一証跡 ${droppedSame}件を上限により省略${actualDiffTruncated ? "" : "（実差分の走査は完了）"}` : "";
+    const noticeNote = noticeCount > 0 ? ` / 対応付けの注意 ${noticeCount}件` : "";
+    const statusLine = `差分比較完了: 差分 ${countActualDiffRows(rows)}件 / 同一 ${s.same}件 / 取得失敗 ${fetchIssues.length}件 / 一部未検証 ${partialIssues.length}件${warning.exceeded ? ` / 警告 ${warning.total}>=${warning.threshold}` : ""}${incompleteNote}${sameOmissionNote}${noticeNote} (追加:${s.added} / 削除:${s.removed} / 内容変更:${s.changed - s.moved} / 移動:${s.moved})`;
+    onStatus(statusLine);
+    return {
+      rows,
+      fetchIssues,
+      partialIssues,
+      sourceBundle,
+      targetBundle,
+      truncation,
+      matchingNotices,
+      summary: {
+        text: statusLine,
+        counts: s,
+        warning
+      }
+    };
+  }
+
+  // src/handlers/diffFocus.ts
+  function extractAppIdFromInput(value) {
+    const raw = normalizeIdInputText(value).trim();
+    if (!raw) return "";
+    if (/^\d+$/.test(raw)) return raw;
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch (e) {
+    }
+    const queryMatch = decoded.match(/[?&]app=(\d+)(?:[&#]|$)/i);
+    if (queryMatch) return queryMatch[1];
+    const guestPathMatch = decoded.match(/\/k\/guest\/\d+\/(\d+)(?:[/?#]|$)/i);
+    if (guestPathMatch) return guestPathMatch[1];
+    const pathMatch = decoded.match(/\/k\/(\d+)(?:[/?#]|$)/i);
+    if (pathMatch) return pathMatch[1];
+    return "";
+  }
+  function extractGuestIdFromInput(value) {
+    const raw = normalizeIdInputText(value).trim();
+    if (!raw) return "";
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch (e) {
+    }
+    const guestPathMatch = decoded.match(/\/k\/guest\/(\d+)(?:\/|[?#]|$)/i);
+    return guestPathMatch ? guestPathMatch[1] : "";
+  }
 
   // src/ui/components.ts
   var ui2 = {};
@@ -24250,26 +24263,38 @@ button.kus-dl-metric:hover{background:#f1f5f9;border-color:#e2e8f0}
     }
     if (fetchIssues.length) {
       const sections = [...new Set(fetchIssues.map((item) => item?.section || item?.sectionKey).filter(Boolean))];
-      const sideLabel = { source: "比較元", target: "比較先", both: "両側" };
+      const sideLabel2 = { source: "比較元", target: "比較先", both: "両側" };
       const details = fetchIssues.slice(0, 3).map((item) => {
         const section = item?.section || item?.sectionKey || "不明なセクション";
-        const side = sideLabel[String(item?.side || "")] || "取得元不明";
+        const side = sideLabel2[String(item?.side || "")] || "取得元不明";
         const message = withoutApiContextLines(item?.message || item?.sourceError || item?.targetError || "取得できませんでした").replace(/\s+/g, " ").slice(0, 180);
         return `${section}（${side}）: ${message}`;
       });
       const remainder = fetchIssues.length > details.length ? ` / ほか ${fetchIssues.length - details.length} 件` : "";
       alerts.push(`設定の取得に ${fetchIssues.length} 件失敗しました。${sections.length ? ` 対象: ${sections.join("、")}。` : ""} ${details.join(" / ")}${remainder}`);
     }
-    if (partialIssues.length) {
-      const sideLabel = { source: "比較元", target: "比較先", both: "両側" };
-      const details = partialIssues.slice(0, 3).map((item) => {
+    const sideLabel = { source: "比較元", target: "比較先", both: "両側" };
+    const bodyIssues = partialIssues.filter(isCustomizeBodyPartialIssue);
+    const otherPartialIssues = partialIssues.filter((item) => !isCustomizeBodyPartialIssue(item));
+    if (bodyIssues.length) {
+      const details = bodyIssues.slice(0, 3).map((item) => {
         const section = item?.section || item?.sectionKey || "不明なセクション";
         const side = sideLabel[String(item?.side || "")] || "取得元不明";
         const files = (item?.files || []).slice(0, 3).map((file) => file?.fileName || file?.fileKey).filter(Boolean);
         return `${section}（${side}）${files.length ? `: ${files.join("、")}` : ""}`;
       });
-      const remainder = partialIssues.length > details.length ? ` / ほか ${partialIssues.length - details.length} 件` : "";
-      alerts.push(`本文サイズまたは形式の制約により、${partialIssues.length} 件は本文を比較できず fileKey だけで比較しました（本文内容は未検証です）。${details.join(" / ")}${remainder}`);
+      const remainder = bodyIssues.length > details.length ? ` / ほか ${bodyIssues.length - details.length} 件` : "";
+      alerts.push(`本文サイズまたは形式の制約により、${bodyIssues.length} 件は本文を比較できず fileKey だけで比較しました（本文内容は未検証です）。${details.join(" / ")}${remainder}`);
+    }
+    if (otherPartialIssues.length) {
+      const details = otherPartialIssues.slice(0, 3).map((item) => {
+        const section = item?.section || item?.sectionKey || "不明なセクション";
+        const side = sideLabel[String(item?.side || "")] || "取得元不明";
+        const message = withoutApiContextLines(item?.message || "一部データを取得できませんでした").replace(/\s+/g, " ").slice(0, 180);
+        return `${section}（${side}）: ${message}`;
+      });
+      const remainder = otherPartialIssues.length > details.length ? ` / ほか ${otherPartialIssues.length - details.length} 件` : "";
+      alerts.push(`${otherPartialIssues.length} 件は設定の一部だけを比較しました（残りは未検証です）。${details.join(" / ")}${remainder}`);
     }
     return alerts;
   }
@@ -27291,11 +27316,10 @@ button.kus-dl-metric:hover{background:#f1f5f9;border-color:#e2e8f0}
           const counts = summarizeLiteDiffRows(out.rows || []);
           const changed = contentChangedCount(counts);
           const issueCount = (out.fetchIssues || []).length;
-          const partialIssueCount = (out.partialIssues || []).length;
           const needsReview = isIncompleteLiteDiff(out);
           const incompleteReasons = [
             issueCount ? `取得失敗 ${issueCount}件` : "",
-            partialIssueCount ? `本文未検証 ${partialIssueCount}件` : "",
+            ...partialIssueCountLabels(out.partialIssues),
             hasIncompleteActualDiffTruncation(out.truncation || null) ? `差分上限 ${Number(out.truncation?.diffLimit || 0).toLocaleString()}件に到達` : ""
           ].filter(Boolean);
           if (needsReview) incomplete += 1;
