@@ -65,6 +65,37 @@ function register(scenario, ctx) {
     ok('order by 付きは cursor API で全件取得・並び順を維持・書き込みなし');
   });
 
+  // cursor の作成（POST）はレコードを読むためのハンドルで、書き込みではない。以前は書き込みに数えていたため、
+  // 読み取りだけの CSV 出力を並び順つき（cursor）で中止すると「途中まで書き込んだ内容は取り消していません」と表示していた。
+  scenario('fetch: 並び順つき（cursor）の CSV 出力を中止しても、書き込んだとは言わない（CSV出力・レコード管理）', async () => {
+    for (const tool of ['csv', 'record']) {
+      await reset({ bulk: [{ appId: 103, count: 3000 }], currentApp: 103, latency: 150 }, { tool });
+      if (tool === 'csv') {
+        const first = page.locator('.kus-lp__apptable input[aria-label="アプリID"]:visible').first();
+        await first.fill('103');
+        await first.dispatchEvent('change');
+        await page.getByRole('textbox', { name: '全対象アプリの絞り込み条件', exact: true }).fill('amount > 10 order by amount desc');
+      } else {
+        await appInput().fill('103');
+        await pickAction('CSVを出力');
+        await csvQuery().fill('amount > 10 order by amount desc');
+      }
+      await button('内容を確認する').click();
+      await button('CSVを出力').click();
+      await page.waitForFunction(() => window.__k.calls.some(call => call.method === 'GET' && /records\/cursor\.json/.test(call.url)), null, { timeout: 30000 });
+      await page.getByRole('button', { name: '処理を中止', exact: true }).click();
+      await idle();
+      const now = await state();
+      assert.deepEqual(now.writes.map(w => `${w.method} ${w.path}`), ['POST /records/cursor.json', 'DELETE /records/cursor.json'], `${tool}: cursor を作って片付けただけ`);
+      assert.equal(now.downloads.length, 0, `${tool}: 中止したので保存しない`);
+      const shown = await statusText();
+      assert.match(shown, /中止しました/, `${tool}: ${shown}`);
+      assert.doesNotMatch(shown, /書き込んだ内容/, `${tool}: 読み取りだけの操作で「書き込んだ」と言わない: ${shown}`);
+      assert.match(shown, /書き込みは行っていません/, `${tool}: ${shown}`);
+    }
+    ok('並び順つき（cursor）の CSV 出力を中止しても「書き込みは行っていません」と示す（CSV出力・レコード管理）');
+  });
+
   scenario('quality: 12,010 件のデータ検査（重複・未入力）が期待どおり', async () => {
     const empty = 7, dupEvery = 100, count = 12010;
     await reset({ bulk: [{ appId: 103, count, dupEvery, empty }], currentApp: 103 });
@@ -349,6 +380,7 @@ function register(scenario, ctx) {
     assert.match(await statusText(), /書き込まれたか未確認/);
     ok('要求ID だけの JSON のエラーは kintone の拒否と見なさず、書き込まれた可能性を示して件数の確認を促す（二重登録なし）');
   });
+
 
   // ---------------------------------------------------------------------------
   // ステータス更新

@@ -26,7 +26,10 @@ export interface RunToken {
   readonly controller: AbortController;
   cancelled: boolean;
   cancelledAt: number;
-  /** この処理で送った書き込み（POST / PUT / DELETE）の数。中止時の案内に使う。 */
+  /**
+   * この処理で送った書き込み（POST / PUT / DELETE）の数。中止時の案内に使う。
+   * レコードを読むための cursor の作成・削除は数えない（設定にもレコードにも書き込まない。api.ts）。
+   */
   writes: number;
 }
 
