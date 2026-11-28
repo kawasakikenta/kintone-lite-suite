@@ -1394,11 +1394,12 @@
   async function executeMutatingApiWithRetry(method, prefix, path, body, retries = DEFAULT_API_GET_RETRIES) {
     assertAllowsMutatingRestCall(prefix, path, method);
     const maxAttempts = Math.max(1, retries);
+    const countsAsWrite = normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH;
     let lastErr;
     for (let i = 0; i < maxAttempts; i++) {
       throwIfCancelled();
       try {
-        noteWrite();
+        if (countsAsWrite) noteWrite();
         return await kintone.api(`${prefix}${path}`, method, body);
       } catch (e) {
         if (isRunCancelledError(e)) throw e;
@@ -4372,7 +4373,7 @@ ${logs.join("\n")}` : baseMessage;
       return logs;
     }
     await writeFieldPlan({ prefix, tgtApp, plan, revision, logs }, setStatus);
-    setStatus(`フィールド反映完了: 追加 ${addCount} / 更新 ${updateCount} / スキップ ${skipCount}`);
+    setStatus(`反映先プレビューへフィールドを反映しました（追加 ${addCount}件 / 更新 ${updateCount}件 / スキップ ${skipCount}件）`);
     return logs;
   }
   var FIELD_MULTI_STATUS_LABEL = {
@@ -4590,7 +4591,7 @@ ${logs.join("\n")}` : baseMessage;
     const prefix = buildApiPrefix(guest, !!preview);
     setStatus("フィールド取得中...");
     const res = await apiGet(prefix, "/app/form/fields.json", { app: id });
-    setStatus("フィールド取得完了");
+    setStatus("フィールド設定を取得しました");
     return res.properties || {};
   }
   var RENAME_EXCLUDED_TYPES = /* @__PURE__ */ new Set([

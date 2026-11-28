@@ -1369,11 +1369,12 @@
   async function executeMutatingApiWithRetry(method, prefix, path, body, retries = DEFAULT_API_GET_RETRIES) {
     assertAllowsMutatingRestCall(prefix, path, method);
     const maxAttempts = Math.max(1, retries);
+    const countsAsWrite = normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH;
     let lastErr;
     for (let i = 0; i < maxAttempts; i++) {
       throwIfCancelled();
       try {
-        noteWrite();
+        if (countsAsWrite) noteWrite();
         return await kintone.api(`${prefix}${path}`, method, body);
       } catch (e) {
         if (isRunCancelledError(e)) throw e;
@@ -1395,7 +1396,7 @@
     assertAllowsMutatingRestCall(prefix, path, "DELETE");
     if (!options.ignoreCancel) throwIfCancelled();
     try {
-      if (!options.ignoreCancel) noteWrite();
+      if (!options.ignoreCancel && normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH) noteWrite();
       return await kintone.api(`${prefix}${path}`, "DELETE", body);
     } catch (e) {
       if (isRunCancelledError(e)) throw e;
@@ -4039,6 +4040,7 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
         return ["対象アプリ", `${ids.length}アプリ
 ${summarizeList(ids.map((id) => connectionSummary(id, guest, environment)))}`];
       }
+      if (ids.length === 1) return ["対象アプリ", connectionSummary(ids[0], guest, environment)];
     } catch {
     }
     return ["対象アプリ", connectionSummary(text, guest, environment)];
