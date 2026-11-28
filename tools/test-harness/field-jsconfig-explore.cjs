@@ -118,22 +118,30 @@ async function main() {
       const s = window.__k;
       // 保存された ZIP（製品の自前実装が作った実物）は、バイト列のまま Node 側へ渡して読み戻す。
       const zipFiles = [];
+      // 保存したファイル（名前・保存した時点の通し番号）。JSON は中身も読む（反映前の保存の検査）
+      const downloads = [];
       for (const download of s.downloads) {
+        downloads.push({ name: download.name, seq: download.seq, ...(/\.json$/i.test(download.name || '') && download.blob ? { text: await download.blob.text() } : {}) });
         if (!/\.zip$/i.test(download.name || '') || !download.blob) continue;
         const bytes = new Uint8Array(await download.blob.arrayBuffer());
         let binary = '';
         for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-        zipFiles.push(btoa(binary));
+        zipFiles.push({ name: download.name, seq: download.seq, base64: btoa(binary) });
       }
       return {
-        calls: s.calls.map(({ seq, url, method, params, fetch }) => ({ seq, url, method, params, fetch })), writes: s.writes, uploads: s.uploads, fileFetches: s.fileFetches, violations: s.violations, zipFiles,
+        calls: s.calls.map(({ seq, url, method, params, fetch }) => ({ seq, url, method, params, fetch })), writes: s.writes, uploads: s.uploads, fileFetches: s.fileFetches, violations: s.violations, zipFiles, downloads,
         apps: Object.fromEntries(Object.values(s.apps).map(app => [`${app.guest}/${app.id}`, { prodRev: String(app.prodRev), previewRev: String(app.previewRev), prod: app.prod, preview: app.preview }])),
         files: s.files
       };
     });
     // zips: ZIP ごとの、フォルダを除いたファイル名の一覧（中央ディレクトリ・展開・CRC-32 を zip-reader.cjs が検査する）
+    // zipDownloads: ZIP ごとの名前・保存した時点の通し番号・中身（JSON・Markdown・テキストは文字列）
     const { zipFiles, ...rest } = snap;
-    return { ...rest, zips: zipFiles.map(base64 => Array.from(readZip(Buffer.from(base64, 'base64')).entries()).filter(([, entry]) => !entry.isFolder).map(([name]) => name)) };
+    const zipDownloads = zipFiles.map(({ name, seq, base64 }) => ({
+      name, seq,
+      entries: Object.fromEntries(Array.from(readZip(Buffer.from(base64, 'base64')).entries()).filter(([, entry]) => !entry.isFolder).map(([entryName, entry]) => [entryName, /\.(json|md|txt)$/i.test(entryName) ? entry.data.toString('utf8') : entry.data.length]))
+    }));
+    return { ...rest, zipDownloads, zips: zipDownloads.map(zip => Object.keys(zip.entries)) };
   };
   const appState = (snap, id, guest = '') => snap.apps[`${guest}/${id}`];
 
@@ -215,6 +223,7 @@ async function main() {
   const scenario = (name, fn) => scenarios.push({ name, fn });
   const ctx = { page, button, radio, label, idle, statusText, statusTone, panelText, stage, shot, K, snapshot, appState, reset, assertNoViolations, noOverflow, chooseAction, toSetup, jsonBox, jsFetch, jsApply, jsRunApply, jsMulti, jsRunMulti, multiRows, dialogs, finding, ok, world, pageErrors, setPolicy: value => { dialogPolicy = value; }, setOnDialog: fn => { onDialog = fn; } };
   require('./field-jsconfig-scenarios-js.cjs')(scenario, ctx);
+  require('./field-jsconfig-scenarios-backup.cjs')(scenario, ctx);
   require('./field-jsconfig-scenarios-field.cjs')(scenario, ctx);
 
   let failed = 0;
