@@ -65,6 +65,37 @@ function register(scenario, ctx) {
     ok('order by 付きは cursor API で全件取得・並び順を維持・書き込みなし');
   });
 
+  // cursor の作成（POST）はレコードを読むためのハンドルで、書き込みではない。以前は書き込みに数えていたため、
+  // 読み取りだけの CSV 出力を並び順つき（cursor）で中止すると「途中まで書き込んだ内容は取り消していません」と表示していた。
+  scenario('fetch: 並び順つき（cursor）の CSV 出力を中止しても、書き込んだとは言わない（CSV出力・レコード管理）', async () => {
+    for (const tool of ['csv', 'record']) {
+      await reset({ bulk: [{ appId: 103, count: 3000 }], currentApp: 103, latency: 150 }, { tool });
+      if (tool === 'csv') {
+        const first = page.locator('.kus-lp__apptable input[aria-label="アプリID"]:visible').first();
+        await first.fill('103');
+        await first.dispatchEvent('change');
+        await page.getByRole('textbox', { name: '全対象アプリの絞り込み条件', exact: true }).fill('amount > 10 order by amount desc');
+      } else {
+        await appInput().fill('103');
+        await pickAction('CSVを出力');
+        await csvQuery().fill('amount > 10 order by amount desc');
+      }
+      await button('内容を確認する').click();
+      await button('CSVを出力').click();
+      await page.waitForFunction(() => window.__k.calls.some(call => call.method === 'GET' && /records\/cursor\.json/.test(call.url)), null, { timeout: 30000 });
+      await page.getByRole('button', { name: '処理を中止', exact: true }).click();
+      await idle();
+      const now = await state();
+      assert.deepEqual(now.writes.map(w => `${w.method} ${w.path}`), ['POST /records/cursor.json', 'DELETE /records/cursor.json'], `${tool}: cursor を作って片付けただけ`);
+      assert.equal(now.downloads.length, 0, `${tool}: 中止したので保存しない`);
+      const shown = await statusText();
+      assert.match(shown, /中止しました/, `${tool}: ${shown}`);
+      assert.doesNotMatch(shown, /書き込んだ内容/, `${tool}: 読み取りだけの操作で「書き込んだ」と言わない: ${shown}`);
+      assert.match(shown, /書き込みは行っていません/, `${tool}: ${shown}`);
+    }
+    ok('並び順つき（cursor）の CSV 出力を中止しても「書き込みは行っていません」と示す（CSV出力・レコード管理）');
+  });
+
   scenario('quality: 12,010 件のデータ検査（重複・未入力）が期待どおり', async () => {
     const empty = 7, dupEvery = 100, count = 12010;
     await reset({ bulk: [{ appId: 103, count, dupEvery, empty }], currentApp: 103 });
@@ -264,6 +295,8 @@ function register(scenario, ctx) {
     const log = `${await statusText()}\n${await logText()}`;
     assert.match(log, /確定済み: 100件 \/ 失敗チャンク: 101～200件目 \/ 未処理: 150件（全250件）/);
     assert.match(log, /CSV 151行目・案件番号［code］: 値がほかのレコードと重複しています/, '拒否された行を CSV の行番号で示す');
+    // 同じ CSV のまま再実行すると確定済みの 100 件が二重に登録されるため、どの行が登録済みかと、除いてから再実行することを示す
+    assert.match(log, /確定済みの 100件（CSV 2行目 〜 CSV 101行目）は追加済みです。同じ内容のまま再実行すると二重に追加されるため、確定済みの分を除いてから再実行してください。/, log);
     assert.match(await statusText(), /1アプリ中1アプリで失敗しました|エラー/);
     const shown = await statusText();
     assert.match(shown, /CSV 151行目・案件番号［code］: 値がほかのレコードと重複しています/, `拒否された行とフィールドをステータスにも示す: ${shown}`);
@@ -348,6 +381,27 @@ function register(scenario, ctx) {
     assert.match(text, /kintone に書き込まれたかどうか確認できません。再実行する前に、kintone 画面で対象アプリのレコード件数を確認してください/, '再実行する前に kintone で確認するよう案内');
     assert.match(await statusText(), /書き込まれたか未確認/);
     ok('要求ID だけの JSON のエラーは kintone の拒否と見なさず、書き込まれた可能性を示して件数の確認を促す（二重登録なし）');
+  });
+
+  // kintone のエラーコードの無い失敗の errors（中継装置の JSON）を、kintone の行ごとの拒否として「エラーの詳細（このチャンクは全体が取り消されています）」に並べ、
+  // ステータスにも「CSV 2行目・件名［title］: …」と出していた。「書き込まれたかどうか確認できません」と食い違い、取り消されたと読んで再実行すると二重に登録する。
+  scenario('import: 中継装置の JSON に errors があっても、確認できない塊を「全体が取り消されています」と示さない', async () => {
+    await reset({ currentApp: 105 });
+    await appInput().fill('105');
+    await pickAction('CSVからレコードを追加');
+    const lines = [header];
+    for (let i = 1; i <= 3; i += 1) lines.push(validRow(i));
+    await importFile('gateway-errors.csv', lines.join('\n'));
+    await page.evaluate(() => { window.__k.failNext.push({ kind: 'gateway-json-errors-after-commit', match: '/records.json' }); });
+    await confirmAndRun('CSVからレコードを追加');
+    assert.equal((await recordsOf(105)).length, 3, '確定済みの 3 件（応答だけ届かなかった）');
+    const shown = await statusText();
+    const text = `${shown}\n${await logText()}`;
+    assert.match(text, /kintone に書き込まれたかどうか確認できません/, text);
+    assert.match(shown, /書き込まれたか未確認/, shown);
+    assert.doesNotMatch(text, /全体が取り消されています/, `確認できない塊を「取り消された」と言わない: ${text}`);
+    assert.doesNotMatch(shown, /CSV 2行目・件名|upstream unavailable/, `中継装置の errors を拒否された行としてステータスに出さない: ${shown}`);
+    ok('中継装置の JSON の errors は、確認できない塊の「取り消された行」として示さない');
   });
 
   // ---------------------------------------------------------------------------
@@ -574,6 +628,7 @@ function register(scenario, ctx) {
     const log = `${await statusText()}\n${await logText()}`;
     assert.match(log, /確定済み: 100件 \/ 失敗チャンク: 101～200件目 \/ 未処理: 150件（全250件）/);
     assert.match(log, /コピー元レコードID 150・案件番号［code］: 値がほかのレコードと重複しています/);
+    assert.match(log, /確定済みの 100件（コピー元レコードID 1 〜 コピー元レコードID 100）は追加済みです。同じ内容のまま再実行すると二重に追加される/, log);
     assert.match(await statusText(), /コピー元レコードID 150・案件番号［code］: 値がほかのレコードと重複しています/, `ステータスにも示す: ${await statusText()}`);
     assert.equal((await recordsOf(102)).length, 101);
     ok('コピー: 100 件ずつ追加し、拒否された塊の原因をコピー元のレコード ID で示し、確定済み・未処理が実際と一致');

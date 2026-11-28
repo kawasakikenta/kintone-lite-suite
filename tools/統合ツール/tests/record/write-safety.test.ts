@@ -3,6 +3,7 @@ import { apiGet, apiPost } from '../../src/api';
 import { kusConfirm } from '../../src/utils';
 import { isCalendarDate, isValidCsvDate, isValidCsvDateTime, parseCsvText, planCsvImport } from '../../src/tabs/record-csv-import';
 import { describeBatchWriteFailure, describeKintoneRecordErrors, isUnconfirmedWriteFailure, writeInChunks } from '../../src/tabs/record-query';
+import { kintoneErrorDetailsOf } from '../../src/kintoneErrorDetail';
 import { runCsvImportBatchStandalone, runRecordAppBatchStandalone, runRecordCopyStandalone } from '../../src/tabs/record-standalone';
 
 vi.mock('../../src/api', async original => ({ ...await original<typeof import('../../src/api')>(), apiGet: vi.fn(), apiPost: vi.fn(), fetchRecordsByQuery: vi.fn() }));
@@ -130,10 +131,67 @@ describe('a chunk whose response never arrived is reported as unconfirmed', () =
     expect(describeBatchWriteFailure('x', { done: 0, from: 1, to: 3, total: 3 }, rejection)).not.toContain('確認できません');
   });
 
+  // kintone のエラーコードの無い失敗（中継装置の JSON に errors のオブジェクトがある、など）は、書き込まれたか確認できない塊として扱う。
+  // その errors を kintone の項目ごとの拒否として「エラーの詳細（このチャンクは全体が取り消されています）」に並べ、ステータスにも出すと、
+  // 「書き込まれたかどうか確認できません」と食い違う（取り消されたと読んで再実行すると二重に登録する）。
+  it('does not list the errors of a failure without a kintone error code as rejected rows of the chunk', async () => {
+    const gateway = { message: 'Bad Gateway', errors: { 'records[0].title.value': { messages: ['upstream unavailable'] } } };
+    const error: any = await writeInChunks([1, 2, 3], 'CSV取込', async () => { throw gateway; }, undefined, 100, index => `CSV ${index + 2}行目`).catch(caught => caught);
+    expect(error.partial.unconfirmed).toBe(true);
+    expect(error.message).toContain('kintone に書き込まれたかどうか確認できません');
+    expect(error.message).not.toContain('全体が取り消されています');
+    expect(error.message).not.toContain('CSV 2行目・title: upstream unavailable');
+    expect(kintoneErrorDetailsOf(error)).toEqual([]);
+    const batch: any = await runRecordAppBatchStandalone('7', async () => { throw error; }, status).catch(caught => caught);
+    expect(kintoneErrorDetailsOf(batch)).toEqual([]);
+    // kintone が拒否した塊（エラーコードあり）は従来どおり、行とフィールドを示す
+    const rejected: any = await writeInChunks([1, 2, 3], 'CSV取込', async () => { throw rejection; }, undefined, 100, index => `CSV ${index + 2}行目`).catch(caught => caught);
+    expect(kintoneErrorDetailsOf(rejected)).toEqual(['CSV 2行目・title: 必須です。']);
+    expect(rejected.message).toContain('エラーの詳細（このチャンクは全体が取り消されています）');
+  });
+
   it('shows the uncertainty in the multi-app summary too', async () => {
     const unconfirmed = Object.assign(new Error('失敗'), { partial: { done: 100, total: 250, unconfirmed: true } });
     const error: any = await runRecordAppBatchStandalone('7,8', async (appId) => { if (appId === '8') throw unconfirmed; }, status).catch(caught => caught);
     expect(error.message.split('\n')[0]).toBe('2アプリ中1アプリで失敗しました（成功 1アプリ・書き込み済み 100件・未処理 150件・1アプリで失敗した塊が書き込まれたか未確認）');
+  });
+});
+
+// レコードの追加（CSV取込・コピー）は冪等ではない。途中で拒否・中止されたあと、確定済みの分を除かずに同じ CSV・同じ条件で再実行すると、
+// 確定済みの分が二重に登録される。以前は「確定済み: 100件」の件数だけで、どの行が登録済みか・再実行で二重になることを示していなかった。
+describe('a stopped append tells which records are already added, so a re-run does not add them twice', () => {
+  const rejection = Object.assign(new Error('入力内容が正しくありません。'), { code: 'CB_VA01', id: 'abc', errors: { 'records[50].title.value': { messages: ['必須です。'] } } });
+  const NOTE = '確定済みの 100件（CSV 2行目 〜 CSV 101行目）は追加済みです。同じ内容のまま再実行すると二重に追加されるため、確定済みの分を除いてから再実行してください。';
+
+  it('names the added rows when a later chunk is rejected (appends only, and only when something was added)', async () => {
+    const items = Array.from({ length: 250 }, (_, i) => i);
+    const fail = (at: number) => async (_chunk: number[], index: number) => { if (index === at) throw rejection; };
+    const error: any = await writeInChunks(items, 'CSV取込', fail(1), undefined, 100, index => `CSV ${index + 2}行目`, undefined, undefined, { appends: true }).catch(caught => caught);
+    expect(error.message).toContain(NOTE);
+    const first: any = await writeInChunks(items, 'CSV取込', fail(0), undefined, 100, index => `CSV ${index + 2}行目`, undefined, undefined, { appends: true }).catch(caught => caught);
+    expect(first.message).not.toContain('追加済みです');
+    const status: any = await writeInChunks(items, 'ステータス更新', fail(1), undefined, 100, index => `レコードID ${index + 1}`).catch(caught => caught);
+    expect(status.message).not.toContain('追加済みです');
+  });
+
+  it('CSV import and record copy add the note on failure and on cancel', async () => {
+    const csv = 'title\n' + Array.from({ length: 150 }, (_, i) => `件名${i}`).join('\n');
+    vi.mocked(apiPost).mockResolvedValueOnce({ ids: ['1'], revisions: ['1'] }).mockRejectedValueOnce(Object.assign(new Error('wrapped'), { original: { code: 'CB_VA01', message: '入力内容が正しくありません。', errors: { 'records[0].title.value': { messages: ['必須です。'] } } } }));
+    const failed: any = await runCsvImportBatchStandalone({ appId: '7', file: file(csv) }, status).catch(caught => caught);
+    expect(failed.message).toContain(NOTE);
+    // 中止（次の塊を送る前に止まる）でも同じ案内を出す
+    const { RunCancelledError } = await import('../../src/runControl');
+    vi.mocked(apiPost).mockReset().mockResolvedValueOnce({ ids: ['1'], revisions: ['1'] }).mockRejectedValueOnce(new RunCancelledError());
+    const cancelled: any = await runCsvImportBatchStandalone({ appId: '7', file: file(csv) }, status).catch(caught => caught);
+    expect(cancelled.cancelReport).toBe(true);
+    expect(cancelled.message).toContain(NOTE);
+    // コピー: コピー元レコードIDで示す
+    const { fetchRecordsByQuery } = await import('../../src/api');
+    vi.mocked(apiGet).mockResolvedValue({ properties: { title: { type: 'SINGLE_LINE_TEXT' } } });
+    vi.mocked(fetchRecordsByQuery).mockResolvedValue({ records: Array.from({ length: 120 }, (_, i) => ({ $id: { type: '__ID__', value: String(i + 1) }, title: { type: 'SINGLE_LINE_TEXT', value: `t${i}` } })), mode: 'keyset' } as any);
+    vi.mocked(apiPost).mockReset().mockResolvedValueOnce({}).mockRejectedValueOnce(rejection);
+    const copied: any = await runRecordCopyStandalone({ sourceAppId: '1', targetAppId: '2' }, status).catch(caught => caught);
+    expect(copied.message).toContain('確定済みの 100件（コピー元レコードID 1 〜 コピー元レコードID 100）は追加済みです。');
   });
 });
 

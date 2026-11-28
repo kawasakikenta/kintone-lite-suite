@@ -297,13 +297,16 @@ async function executeMutatingApiWithRetry(
 ): Promise<any> {
   assertAllowsMutatingRestCall(prefix, path, method);
   const maxAttempts = Math.max(1, retries);
+  // cursor の作成はレコードを読むためのハンドルを作るだけで、設定にもレコードにも書き込まない（RECORD_CURSOR_PATH の説明）。
+  // 書き込みに数えると、読み取りだけの操作（CSV出力など）を中止したときに「途中まで書き込んだ内容は取り消していません」と出てしまう。
+  const countsAsWrite = normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH;
   let lastErr: any;
   for (let i = 0; i < maxAttempts; i++) {
     // 書き込みは進行中のリクエストを打ち切らない（サーバー側で確定したか分からなくなるため）。
     // 中止は次の試行の前でだけ確認する。
     throwIfCancelled();
     try {
-      noteWrite();
+      if (countsAsWrite) noteWrite();
       return await (kintone as any).api(`${prefix}${path}`, method, body);
     } catch (e) {
       if (isRunCancelledError(e)) throw e;
@@ -344,7 +347,7 @@ export async function apiDelete(prefix: string, path: string, body: Record<strin
   assertAllowsMutatingRestCall(prefix, path, 'DELETE');
   if (!options.ignoreCancel) throwIfCancelled();
   try {
-    if (!options.ignoreCancel) noteWrite();
+    if (!options.ignoreCancel && normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH) noteWrite();
     return await (kintone as any).api(`${prefix}${path}`, 'DELETE', body);
   } catch (e) {
     if (isRunCancelledError(e)) throw e;

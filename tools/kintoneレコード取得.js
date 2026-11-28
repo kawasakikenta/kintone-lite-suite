@@ -1449,11 +1449,12 @@
   async function executeMutatingApiWithRetry(method, prefix, path, body, retries = DEFAULT_API_GET_RETRIES) {
     assertAllowsMutatingRestCall(prefix, path, method);
     const maxAttempts = Math.max(1, retries);
+    const countsAsWrite = normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH;
     let lastErr;
     for (let i = 0; i < maxAttempts; i++) {
       throwIfCancelled();
       try {
-        noteWrite();
+        if (countsAsWrite) noteWrite();
         return await kintone.api(`${prefix}${path}`, method, body);
       } catch (e) {
         if (isRunCancelledError(e)) throw e;
@@ -1478,7 +1479,7 @@
     assertAllowsMutatingRestCall(prefix, path, "DELETE");
     if (!options.ignoreCancel) throwIfCancelled();
     try {
-      if (!options.ignoreCancel) noteWrite();
+      if (!options.ignoreCancel && normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH) noteWrite();
       return await kintone.api(`${prefix}${path}`, "DELETE", body);
     } catch (e) {
       if (isRunCancelledError(e)) throw e;
@@ -4099,6 +4100,11 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
     return cand;
   }
   var DEFAULT_CHECK_BEFORE_RETRY = "対象アプリのレコード件数";
+  var spanText = (span) => span.first === span.last ? span.first : `${span.first} 〜 ${span.last}`;
+  function describeAppendedBeforeStop(done, doneSpan) {
+    if (done <= 0) return "";
+    return `確定済みの ${done}件${doneSpan ? `（${spanText(doneSpan)}）` : ""}は追加済みです。同じ内容のまま再実行すると二重に追加されるため、確定済みの分を除いてから再実行してください。`;
+  }
   function describeKintoneRecordErrors(error, offset = 0, describeItem = (index) => `${index + 1}件目`, describeField = (code) => code) {
     const lines = collectKintoneErrors(error, { record: (index) => describeItem(offset + index), recordField: describeField }).map(formatKintoneError);
     return lines.length > KINTONE_ERROR_LIST_LIMIT ? [...lines.slice(0, KINTONE_ERROR_LIST_LIMIT), kintoneErrorOverflowLine(lines.length - KINTONE_ERROR_LIST_LIMIT)] : lines;
@@ -4115,12 +4121,13 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       `${label}が途中で失敗しました。`,
       `確定済み: ${failure.done}件 / 失敗チャンク: ${failure.from}～${failure.to}件目 / 未処理: ${remaining}件（全${failure.total}件）`,
       failure.unconfirmed ? `失敗チャンク（${failure.from}～${failure.to}件目）は、応答が届かなかったため、kintone に書き込まれたかどうか確認できません。再実行する前に、kintone 画面で${failure.checkBeforeRetry || DEFAULT_CHECK_BEFORE_RETRY}を確認してください。` : "",
-      failure.unconfirmed && failure.chunkSpan ? `この塊の ${failure.to - failure.from + 1}件: ${failure.chunkSpan.first === failure.chunkSpan.last ? failure.chunkSpan.first : `${failure.chunkSpan.first} 〜 ${failure.chunkSpan.last}`}` : "",
+      failure.unconfirmed && failure.chunkSpan ? `この塊の ${failure.to - failure.from + 1}件: ${spanText(failure.chunkSpan)}` : "",
+      failure.appends ? describeAppendedBeforeStop(failure.done, failure.doneSpan) : "",
       reason ? `原因: ${reason}` : "",
       ...details.length ? ["エラーの詳細（このチャンクは全体が取り消されています）:", ...details] : []
     ].filter(Boolean).join("\n");
   }
-  async function writeInChunks(items, label, writeChunk, onProgress, chunkSize = RECORDS_WRITE_CHUNK, describeItem, describeField, checkBeforeRetry) {
+  async function writeInChunks(items, label, writeChunk, onProgress, chunkSize = RECORDS_WRITE_CHUNK, describeItem, describeField, checkBeforeRetry, options = {}) {
     const size = Math.max(1, Math.floor(chunkSize) || RECORDS_WRITE_CHUNK);
     let done = 0;
     for (let i = 0; i < items.length; i += size) {
@@ -4128,13 +4135,15 @@ ${selected.summary().map(([key, value]) => `${key}: ${value}`).join("\n")}`;
       try {
         await writeChunk(chunk, Math.floor(i / size));
       } catch (error) {
-        const details = describeKintoneRecordErrors(error, i, describeItem, describeField);
         const unconfirmed = isUnconfirmedWriteFailure(error);
+        const details = unconfirmed ? [] : describeKintoneRecordErrors(error, i, describeItem, describeField);
         const chunkSpan = unconfirmed && describeItem ? { first: describeItem(i), last: describeItem(i + chunk.length - 1) } : void 0;
-        const wrapped = new Error(describeBatchWriteFailure(label, { done, from: i + 1, to: i + chunk.length, total: items.length, unconfirmed, checkBeforeRetry, chunkSpan }, error, details));
+        const appends = !!options.appends;
+        const doneSpan = appends && done > 0 && describeItem ? { first: describeItem(0), last: describeItem(done - 1) } : void 0;
+        const wrapped = new Error(describeBatchWriteFailure(label, { done, from: i + 1, to: i + chunk.length, total: items.length, unconfirmed, checkBeforeRetry, chunkSpan, ...appends ? { appends, doneSpan } : {} }, error, details));
         wrapped.partial = { done, from: i + 1, to: i + chunk.length, total: items.length, ...unconfirmed ? { unconfirmed } : {} };
         wrapped.original = error;
-        if (details.length) wrapped.kintoneErrorDetails = details;
+        wrapped.kintoneErrorDetails = details;
         throw wrapped;
       }
       done += chunk.length;
@@ -5205,15 +5214,17 @@ ${failures.join("\n")}`);
     setStatus(problems ? `事前検査: ${problems}アプリに問題があります。まだ書き込んでいません。` : `事前検査完了: ${plans.length}アプリ。まだ書き込んでいません。`, problems > 0 ? "warn" : "ok");
     return result;
   }
-  async function writeChunksUnlessCancelled(items, label, writeChunk, onProgress, describeItem, describeField, checkBeforeRetry) {
+  async function writeChunksUnlessCancelled(items, label, writeChunk, onProgress, describeItem, describeField, checkBeforeRetry, options = {}) {
     try {
-      return await writeInChunks(items, label, writeChunk, onProgress, void 0, describeItem, describeField, checkBeforeRetry);
+      return await writeInChunks(items, label, writeChunk, onProgress, void 0, describeItem, describeField, checkBeforeRetry, options);
     } catch (error) {
       if (!isRunCancelledError(error)) throw error;
       const done = Math.max(0, Number(error?.partial?.done) || 0);
+      const appended = options.appends ? describeAppendedBeforeStop(done, done > 0 && describeItem ? { first: describeItem(0), last: describeItem(done - 1) } : void 0) : "";
       throw createCancelReport(done, items.length, [
         `${label}: ${done}件を書き込み済み、残り ${items.length - done}件は書き込んでいません`,
-        "書き込み済みのレコードは取り消していません"
+        "書き込み済みのレコードは取り消していません",
+        ...appended ? [appended] : []
       ]);
     }
   }
@@ -5253,7 +5264,9 @@ ${[...problemBlocks, ...omitted(problems.length).map((line) => `${line}の詳細
         (batch) => apiPost(prefix, "/records.json", { app: appId, records: batch }, 1),
         (done, total) => setStatus(`App ${appId}: インポート中... (${done} / ${total}件)`),
         (index) => `CSV ${recordRows[index]}行目`,
-        (code, tableCode) => fieldLabelFor(plan.properties, code, tableCode)
+        (code, tableCode) => fieldLabelFor(plan.properties, code, tableCode),
+        void 0,
+        { appends: true }
       );
       setStatus(`App ${appId}: ${ok}件を取り込みました`);
       return { summary: { counts: { 件: ok }, written: ok, describe: countedSummary("を取り込みました", { withApp: true }) } };
@@ -5560,7 +5573,9 @@ ${droppedNote}` : ""}`);
       (batch) => apiPost(tgtPrefix, "/records.json", { app: targetAppId, records: batch }, 1),
       (done, total) => setStatus(`コピー中... ${done} / ${total}件`),
       (index) => `コピー元レコードID ${records[index]?.$id?.value ?? index + 1}`,
-      (code, tableCode) => fieldLabelFor(targetProps, code, tableCode)
+      (code, tableCode) => fieldLabelFor(targetProps, code, tableCode),
+      void 0,
+      { appends: true }
     );
     const fileDropNote = plan.droppedFileFields.length ? `添付除外 ${plan.droppedFileFields.length}フィールド` : "";
     const dropWarning = [fileDropNote, droppedNote].filter(Boolean).join(" / ");
@@ -6565,6 +6580,7 @@ ${detail}` : headline, failureCount > 0 ? "warn" : "ok");
         return ["対象アプリ", `${ids.length}アプリ
 ${summarizeList(ids.map((id) => connectionSummary(id, guest, environment)))}`];
       }
+      if (ids.length === 1) return ["対象アプリ", connectionSummary(ids[0], guest, environment)];
     } catch {
     }
     return ["対象アプリ", connectionSummary(text, guest, environment)];

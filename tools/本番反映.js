@@ -1829,11 +1829,12 @@
   async function executeMutatingApiWithRetry(method, prefix, path, body, retries = DEFAULT_API_GET_RETRIES) {
     assertAllowsMutatingRestCall(prefix, path, method);
     const maxAttempts = Math.max(1, retries);
+    const countsAsWrite = normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH;
     let lastErr;
     for (let i = 0; i < maxAttempts; i++) {
       throwIfCancelled();
       try {
-        noteWrite();
+        if (countsAsWrite) noteWrite();
         return await kintone.api(`${prefix}${path}`, method, body);
       } catch (e) {
         if (isRunCancelledError(e)) throw e;
@@ -9993,7 +9994,7 @@ ${lost.map((item) => `「${item.name}」: ${item.reason}`).join("\n")}
     lines.push("| --- | --- | --- | --- | --- |");
     for (const section of input.sections) {
       const outcome = result.apply.sections.find((candidate) => candidate.sectionKey === section.sectionKey);
-      lines.push(`| ${cell2(section.label)} | ${section.selectedCount}/${section.totalCount} | ${section.editedCount} | ${cell2(outcomeLabel(outcome))} | ${cell2(String(outcome?.message || "").split("\n")[0])} |`);
+      lines.push(`| ${cell2(section.label)} | ${section.selectedCount}/${section.totalCount} | ${section.editedCount} | ${cell2(outcomeLabel(outcome))} | ${cell2(describeReflectFailure(outcome?.message).split("\n").map((line) => line.trim()).filter(Boolean).join(" "))} |`);
     }
     lines.push("");
     lines.push("## 本番への反映", "");

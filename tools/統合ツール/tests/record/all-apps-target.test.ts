@@ -42,6 +42,14 @@ describe('全アプリを対象にするときの対象アプリ入力と確認�
     expect(value).toBe('3アプリ\n#1（ゲスト 7） · 本番\n#2（ゲスト 7） · 本番\n#3（ゲスト 7） · 本番');
   });
 
+  // 「7, 07」「07」は App 7 の 1 アプリへ実行する（parseRecordAppIds が先頭の 0 を外してまとめる）。確認画面は入力のまま「#7, 07」「#07」と
+  // 2 アプリ・別のアプリに見える書き方をしていた。実行する書き込み先（App 7）で示す。
+  it('先頭の 0 だけが違う同じアプリ・先頭が 0 のアプリIDは、実行するアプリIDで 1 行に示す', () => {
+    expect(recordTargetSummary('7, 07', '')).toEqual(['対象アプリ', '#7 · 本番']);
+    expect(recordTargetSummary('007', '5')).toEqual(['対象アプリ', '#7（ゲスト 5） · 本番']);
+    expect(recordTargetSummary('7, 07, 8', '')).toEqual(['対象アプリ', '2アプリ\n#7 · 本番\n#8 · 本番']);
+  });
+
   it('入力が不正でも例外にせず入力欄の内容をそのまま示す', () => {
     expect(recordTargetSummary('1, abc', '')).toEqual(['対象アプリ', '#1, abc · 本番']);
     expect(recordTargetSummary('', '')).toEqual(['対象アプリ', '#未入力 · 本番']);

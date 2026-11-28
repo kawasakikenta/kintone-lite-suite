@@ -87,7 +87,7 @@ module.exports = function (scenario, c) {
     assert.ok(!('id' in sent.items.fields.qty), 'サブテーブルの新規行に id を含めない');
     const after = fieldsOf(snap, '202');
     assert.ok(after.total && after.items.fields.subtotal && after.rel, '追加された');
-    assert.match(await statusText(), /フィールド反映完了: 追加 10/);
+    assert.match(await statusText(), /^反映先プレビューへフィールドを反映しました（追加 10件/);
     ok('比較元から追加（参照先変換を含む）');
   });
 

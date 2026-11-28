@@ -427,6 +427,11 @@ function installRecordKintone(config) {
           await route(url, method, params);
           throw { id: 'gw-7f3a91', message: 'Service Unavailable' };
         }
+        if (failure.kind === 'gateway-json-errors-after-commit') {
+          // サーバー側では確定したが、応答は中継装置の JSON のエラーになった。errors のオブジェクトはあるが、kintone のエラーコードは無い。
+          await route(url, method, params);
+          throw { id: 'gw-5c2e10', message: 'Bad Gateway', errors: { 'records[0].title.value': { messages: ['upstream unavailable'] } } };
+        }
         throw kerr('GAIA_UN99', 'サーバーエラーです。', { status: 500 });
       }
       return route(url, method, params);
