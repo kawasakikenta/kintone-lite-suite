@@ -7465,6 +7465,7 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
   let diffStickyFrame = 0;
   let mobileSidebarReturnFocus = null;
   let mobileSidebarScrollY = 0;
+  let mobileSidebarInert = [];
   let reportSearchTimer = 0;
   let reportSearchFrame = 0;
   let searchCompositionActive = false;
@@ -11550,11 +11551,22 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
       : [];
   }
 
+  // 引き出しを開いている間は、引き出しから body までの各階層の兄弟（見出し・本文・引き出しの見出しの行など。
+  // 背景の幕とスクリプトを除く）を inert にして、操作も読み上げも届かないようにする。もともと inert のものは触らない
+  function mobileSidebarBackground(panel, backdrop) {
+    const list = [];
+    for (let node = panel; node && node !== document.body && node.parentElement; node = node.parentElement) {
+      Array.from(node.parentElement.children).forEach((element) => {
+        if (element !== node && element !== backdrop && element.tagName !== 'SCRIPT' && !element.hasAttribute('inert')) list.push(element);
+      });
+    }
+    return list;
+  }
+
   function closeMobileSidebar(restoreFocus) {
     const aside = document.querySelector('aside');
     const panel = document.getElementById('sidebarPanels');
     const backdrop = document.getElementById('sidebarBackdrop');
-    const main = document.querySelector('main');
     if (aside) aside.classList.remove('is-open');
     document.body.classList.remove('sidebar-drawer-open');
     if (panel) {
@@ -11563,7 +11575,8 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
       panel.removeAttribute('aria-labelledby');
     }
     if (backdrop) backdrop.hidden = true;
-    if (main) main.removeAttribute('inert');
+    mobileSidebarInert.forEach((element) => element.removeAttribute('inert'));
+    mobileSidebarInert = [];
     if (mobileSidebarToggle) {
       mobileSidebarToggle.setAttribute('aria-expanded', 'false');
       mobileSidebarToggle.textContent = '条件・出力';
@@ -11580,7 +11593,6 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
     const aside = document.querySelector('aside');
     const panel = document.getElementById('sidebarPanels');
     const backdrop = document.getElementById('sidebarBackdrop');
-    const main = document.querySelector('main');
     if (!aside || !panel) return;
     mobileSidebarReturnFocus = document.activeElement;
     mobileSidebarScrollY = window.scrollY || 0;
@@ -11590,7 +11602,9 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
     panel.setAttribute('aria-modal', 'true');
     panel.setAttribute('aria-labelledby', 'sidebarDrawerTitle');
     if (backdrop) backdrop.hidden = false;
-    if (main) main.setAttribute('inert', '');
+    mobileSidebarInert.forEach((element) => element.removeAttribute('inert'));
+    mobileSidebarInert = mobileSidebarBackground(panel, backdrop);
+    mobileSidebarInert.forEach((element) => element.setAttribute('inert', ''));
     if (mobileSidebarToggle) {
       mobileSidebarToggle.setAttribute('aria-expanded', 'true');
       mobileSidebarToggle.textContent = '閉じる';

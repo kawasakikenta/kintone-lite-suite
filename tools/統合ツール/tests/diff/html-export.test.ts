@@ -482,7 +482,10 @@ describe('diff/html export', () => {
     expect(html).toContain('.sidebar-panels{display:none;position:fixed;top:0;right:0;bottom:0');
     expect(script).toContain("panel.setAttribute('role', 'dialog')");
     expect(script).toContain("panel.setAttribute('aria-modal', 'true')");
-    expect(script).toContain("main.setAttribute('inert', '')");
+    // 開いている間は、本文だけでなく見出しなど引き出しの外をすべて inert にする（背景の幕は除く）
+    expect(script).toContain('mobileSidebarInert = mobileSidebarBackground(panel, backdrop)');
+    expect(script).toContain("element !== node && element !== backdrop && element.tagName !== 'SCRIPT'");
+    expect(script).toContain("mobileSidebarInert.forEach((element) => element.setAttribute('inert', ''))");
     expect(script).toContain("document.body.classList.add('sidebar-drawer-open')");
     expect(html).toContain('body.sidebar-drawer-open .report-toast{display:none}');
     expect(html).toContain('id="reportToast" class="report-toast" role="status"');
