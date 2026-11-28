@@ -591,7 +591,7 @@ export async function runFieldApplyStandalone(opts, setStatus) {
 
   await writeFieldPlan({ prefix, tgtApp, plan, revision, logs }, setStatus);
 
-  setStatus(`フィールド反映完了: 追加 ${addCount} / 更新 ${updateCount} / スキップ ${skipCount}`);
+  setStatus(`反映先プレビューへフィールドを反映しました（追加 ${addCount}件 / 更新 ${updateCount}件 / スキップ ${skipCount}件）`);
   return logs;
 }
 
@@ -915,7 +915,7 @@ export async function runLoadFieldsStandalone(opts, setStatus) {
   const prefix = buildApiPrefix(guest, !!preview);
   setStatus('フィールド取得中...');
   const res = await apiGet(prefix, '/app/form/fields.json', { app: id });
-  setStatus('フィールド取得完了');
+  setStatus('フィールド設定を取得しました');
   return res.properties || ({} as any);
 }
 

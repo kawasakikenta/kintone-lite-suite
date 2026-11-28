@@ -1380,11 +1380,12 @@
   async function executeMutatingApiWithRetry(method, prefix, path, body, retries = DEFAULT_API_GET_RETRIES) {
     assertAllowsMutatingRestCall(prefix, path, method);
     const maxAttempts = Math.max(1, retries);
+    const countsAsWrite = normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH;
     let lastErr;
     for (let i = 0; i < maxAttempts; i++) {
       throwIfCancelled();
       try {
-        noteWrite();
+        if (countsAsWrite) noteWrite();
         return await kintone.api(`${prefix}${path}`, method, body);
       } catch (e) {
         if (isRunCancelledError(e)) throw e;
@@ -1406,7 +1407,7 @@
     assertAllowsMutatingRestCall(prefix, path, "DELETE");
     if (!options.ignoreCancel) throwIfCancelled();
     try {
-      if (!options.ignoreCancel) noteWrite();
+      if (!options.ignoreCancel && normalizeApiResourcePath(path) !== RECORD_CURSOR_PATH) noteWrite();
       return await kintone.api(`${prefix}${path}`, "DELETE", body);
     } catch (e) {
       if (isRunCancelledError(e)) throw e;

@@ -12069,6 +12069,7 @@ ${ER_VIEWER_CSS}
         return ["対象アプリ", `${ids.length}アプリ
 ${summarizeList(ids.map((id) => connectionSummary(id, guest, environment)))}`];
       }
+      if (ids.length === 1) return ["対象アプリ", connectionSummary(ids[0], guest, environment)];
     } catch {
     }
     return ["対象アプリ", connectionSummary(text, guest, environment)];

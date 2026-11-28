@@ -7,6 +7,7 @@ import { RunCancelledError, activeRun, createRequestSignal, isRunCancelledError,
 import { createCancelReport, describeInnerCancel, formatCancelledHeadline, isCancelStop } from './run-cancel-summary.js';
 import { kintoneErrorDetailsOf } from '../kintoneErrorDetail.js';
 import {
+  describeAppendedBeforeStop,
   sanitizeZipSegment,
   uniqueZipName,
   uniqueZipEntryName,
@@ -679,16 +680,20 @@ async function writeChunksUnlessCancelled<T>(
   onProgress: (done: number, total: number) => void,
   describeItem?: (index: number) => string,
   describeField?: (code: string, tableCode?: string) => string,
-  checkBeforeRetry?: string
+  checkBeforeRetry?: string,
+  options: { appends?: boolean } = {}
 ): Promise<number> {
   try {
-    return await writeInChunks(items, label, writeChunk, onProgress, undefined, describeItem, describeField, checkBeforeRetry);
+    return await writeInChunks(items, label, writeChunk, onProgress, undefined, describeItem, describeField, checkBeforeRetry, options);
   } catch (error: any) {
     if (!isRunCancelledError(error)) throw error;
     const done = Math.max(0, Number(error?.partial?.done) || 0);
+    // 追加（CSV取込・コピー）を途中で中止したあと、同じ内容で実行し直すと確定済みの分が二重に追加される
+    const appended = options.appends ? describeAppendedBeforeStop(done, done > 0 && describeItem ? { first: describeItem(0), last: describeItem(done - 1) } : undefined) : '';
     throw createCancelReport(done, items.length, [
       `${label}: ${done}件を書き込み済み、残り ${items.length - done}件は書き込んでいません`,
-      '書き込み済みのレコードは取り消していません'
+      '書き込み済みのレコードは取り消していません',
+      ...(appended ? [appended] : [])
     ]);
   }
 }
@@ -731,7 +736,9 @@ export async function runCsvImportBatchStandalone(opts, setStatus) {
       batch => apiPost(prefix, '/records.json', { app: appId, records: batch }, 1),
       (done, total) => setStatus(`App ${appId}: インポート中... (${done} / ${total}件)`),
       index => `CSV ${recordRows[index]}行目`,
-      (code, tableCode) => fieldLabelFor(plan.properties, code, tableCode));
+      (code, tableCode) => fieldLabelFor(plan.properties, code, tableCode),
+      undefined,
+      { appends: true });
     setStatus(`App ${appId}: ${ok}件を取り込みました`);
     return { summary: { counts: { 件: ok }, written: ok, describe: countedSummary('を取り込みました', { withApp: true }) } };
   }, setStatus);
@@ -1077,7 +1084,9 @@ export async function runRecordCopyStandalone(opts, setStatus) {
     (batch) => apiPost(tgtPrefix, '/records.json', { app: targetAppId, records: batch }, 1),
     (done, total) => setStatus(`コピー中... ${done} / ${total}件`),
     index => `コピー元レコードID ${records[index]?.$id?.value ?? index + 1}`,
-    (code, tableCode) => fieldLabelFor(targetProps, code, tableCode)
+    (code, tableCode) => fieldLabelFor(targetProps, code, tableCode),
+    undefined,
+    { appends: true }
   );
   const fileDropNote = plan.droppedFileFields.length ? `添付除外 ${plan.droppedFileFields.length}フィールド` : '';
   const dropWarning = [fileDropNote, droppedNote].filter(Boolean).join(' / ');

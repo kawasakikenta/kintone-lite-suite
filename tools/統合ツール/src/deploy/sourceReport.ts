@@ -6,7 +6,7 @@
  */
 
 import type { ApplySectionOutcome } from '../reflect/applyOutcome.js';
-import { applySectionStatusText, previewWriteState, summarizeApplyOutcome } from '../reflect/applyOutcome.js';
+import { applySectionStatusText, describeReflectFailure, previewWriteState, summarizeApplyOutcome } from '../reflect/applyOutcome.js';
 import type { ReflectItemSummary } from '../reflect/changeSummary.js';
 import { escapeReflectMarkdown } from '../reflect/planReport.js';
 import type { ReflectTargetPending } from '../reflect/targetPending.js';
@@ -140,7 +140,9 @@ export function buildSourceDeployRecordMarkdown(input: SourceRecordInput): strin
   lines.push('| --- | --- | --- | --- | --- |');
   for (const section of input.sections) {
     const outcome = result.apply.sections.find((candidate) => candidate.sectionKey === section.sectionKey);
-    lines.push(`| ${cell(section.label)} | ${section.selectedCount}/${section.totalCount} | ${section.editedCount} | ${cell(outcomeLabel(outcome))} | ${cell(String(outcome?.message || '').split('\n')[0])} |`);
+    // 理由は画面（項目ごとの結果）と同じ文にする。kintone の入力エラーの場所（先頭の数件）や「この項目では … まで書き込み済み」は 2 行目以降にあるため、
+    // 1 行目だけにしない（行は空白でつなぐ）。送った内容が入る通信情報の行（[API] …）は載せない。
+    lines.push(`| ${cell(section.label)} | ${section.selectedCount}/${section.totalCount} | ${section.editedCount} | ${cell(outcomeLabel(outcome))} | ${cell(describeReflectFailure(outcome?.message).split('\n').map((line) => line.trim()).filter(Boolean).join(' '))} |`);
   }
   lines.push('');
 

@@ -57,7 +57,7 @@ module.exports = function (scenario, c) {
     assert.equal(appState(snap, '201').previewRev, '11');
     assert.equal(appState(snap, '101').previewRev, '20', '取得元は変えない');
     ok('FILE を含む JSON を別アプリへ反映（確認画面・アップロード・書き込みが一致）');
-    assert.match(await statusText(), /反映完了/);
+    assert.match(await statusText(), /^反映先プレビューへ JS\/CSS 設定を反映しました/);
     assert.match(await page.locator('.kus-lp__panel-html, pre').last().innerText().catch(() => ''), /アップロード 4件 \/ 再利用 0件/);
   });
 
