@@ -9,6 +9,7 @@ import {
   summarizeRows
 } from '../diff/engine.js';
 import { enrichDiffRows } from '../diff/enrich.js';
+import { partialIssueCountLabels } from '../diff/export.js';
 import { deepClone } from '../utils.js';
 import { SECTION_DEFS } from '../constants.js';
 
@@ -165,7 +166,7 @@ export async function runDiffStandalone(opts) {
   const noticeCount = matchingNotices.items.length + matchingNotices.omitted;
   const incompleteNotes = [
     actualDiffTruncated ? `差分上限 ${truncation?.diffLimit}件に到達` : '',
-    partialIssues.length ? `本文未検証 ${partialIssues.length}件` : ''
+    ...partialIssueCountLabels(partialIssues)
   ].filter(Boolean);
   const incompleteNote = incompleteNotes.length ? ` / ⚠ 結果は不完全（${incompleteNotes.join(' / ')}）` : '';
   const droppedSame = Number(truncation?.droppedSame || 0);

@@ -8,7 +8,7 @@ import {
   parseDiffComparisonProfile,
   serializeDiffComparisonProfile
 } from '../diff/comparison-profile.js';
-import { buildCharDiffHtml, stringifyRowValueForDiff } from '../diff/export.js';
+import { buildCharDiffHtml, isCustomizeBodyPartialIssue, partialIssueCountLabels, stringifyRowValueForDiff } from '../diff/export.js';
 import {
   computeLineDiff,
   foldLineDiffRows,
@@ -1427,8 +1427,14 @@ function liteDiffVerdict(cache: DiffCache) {
     : (hasNoticeOnlyChanges
       ? `状態名の変更候補が ${counts.displayOnly} 件見つかりました`
       : (counts.actual === 0 ? '選択した設定に差分はありません' : `差分が ${counts.actual} 件見つかりました`));
+  // 一部未検証（JS/CSS の本文・プラグインの設定値を含めない設定JSONなど）だけのときは、無い取得失敗・件数上限の解消を促さない
+  const fixableIncomplete = (cache.fetchIssues || []).length > 0 || hasIncompleteActualDiffTruncation(cache.truncation);
   const text = incomplete
-    ? (counts.actual ? `取得できた範囲では ${counts.actual} 件の差分があります。警告内容を確認してください。` : '差分なしとは判断できません。取得失敗または件数上限を解消して再比較してください。')
+    ? (counts.actual
+      ? `取得できた範囲では ${counts.actual} 件の差分があります。警告内容を確認してください。`
+      : (fixableIncomplete
+        ? '差分なしとは判断できません。取得失敗または件数上限を解消して再比較してください。'
+        : '差分なしとは判断できません。下の注意の範囲は確認できていません。'))
     : (hasNoticeOnlyChanges
       ? '参照先の連動変更をまとめた表示用通知です。削除・追加としては数えていません。内容を確認してください。'
       : (counts.actual === 0
@@ -1508,16 +1514,30 @@ function liteDiffAlertMessages(cache: DiffCache): string[] {
     const remainder = fetchIssues.length > details.length ? ` / ほか ${fetchIssues.length - details.length} 件` : '';
     alerts.push(`設定の取得に ${fetchIssues.length} 件失敗しました。${sections.length ? ` 対象: ${sections.join('、')}。` : ''} ${details.join(' / ')}${remainder}`);
   }
-  if (partialIssues.length) {
-    const sideLabel: Record<string, string> = { source: '比較元', target: '比較先', both: '両側' };
-    const details = partialIssues.slice(0, 3).map((item: any) => {
+  // JS/CSS の本文を比べられなかったもの（fileKey で比較）と、それ以外の一部だけ比べたもの
+  // （プラグインの設定値を含めない設定JSONなど）は、理由が違うので文を分ける。
+  const sideLabel: Record<string, string> = { source: '比較元', target: '比較先', both: '両側' };
+  const bodyIssues = partialIssues.filter(isCustomizeBodyPartialIssue);
+  const otherPartialIssues = partialIssues.filter((item: any) => !isCustomizeBodyPartialIssue(item));
+  if (bodyIssues.length) {
+    const details = bodyIssues.slice(0, 3).map((item: any) => {
       const section = item?.section || item?.sectionKey || '不明なセクション';
       const side = sideLabel[String(item?.side || '')] || '取得元不明';
       const files = (item?.files || []).slice(0, 3).map((file: any) => file?.fileName || file?.fileKey).filter(Boolean);
       return `${section}（${side}）${files.length ? `: ${files.join('、')}` : ''}`;
     });
-    const remainder = partialIssues.length > details.length ? ` / ほか ${partialIssues.length - details.length} 件` : '';
-    alerts.push(`本文サイズまたは形式の制約により、${partialIssues.length} 件は本文を比較できず fileKey だけで比較しました（本文内容は未検証です）。${details.join(' / ')}${remainder}`);
+    const remainder = bodyIssues.length > details.length ? ` / ほか ${bodyIssues.length - details.length} 件` : '';
+    alerts.push(`本文サイズまたは形式の制約により、${bodyIssues.length} 件は本文を比較できず fileKey だけで比較しました（本文内容は未検証です）。${details.join(' / ')}${remainder}`);
+  }
+  if (otherPartialIssues.length) {
+    const details = otherPartialIssues.slice(0, 3).map((item: any) => {
+      const section = item?.section || item?.sectionKey || '不明なセクション';
+      const side = sideLabel[String(item?.side || '')] || '取得元不明';
+      const message = withoutApiContextLines(item?.message || '一部データを取得できませんでした').replace(/\s+/g, ' ').slice(0, 180);
+      return `${section}（${side}）: ${message}`;
+    });
+    const remainder = otherPartialIssues.length > details.length ? ` / ほか ${otherPartialIssues.length - details.length} 件` : '';
+    alerts.push(`${otherPartialIssues.length} 件は設定の一部だけを比較しました（残りは未検証です）。${details.join(' / ')}${remainder}`);
   }
   return alerts;
 }
@@ -4843,11 +4863,10 @@ export function mountDiffLitePanel(runDiffStandalone: (opts: any) => Promise<any
         const counts = summarizeLiteDiffRows(out.rows || []);
         const changed = contentChangedCount(counts);
         const issueCount = (out.fetchIssues || []).length;
-        const partialIssueCount = (out.partialIssues || []).length;
         const needsReview = isIncompleteLiteDiff(out);
         const incompleteReasons = [
           issueCount ? `取得失敗 ${issueCount}件` : '',
-          partialIssueCount ? `本文未検証 ${partialIssueCount}件` : '',
+          ...partialIssueCountLabels(out.partialIssues),
           hasIncompleteActualDiffTruncation(out.truncation || null)
             ? `差分上限 ${Number(out.truncation?.diffLimit || 0).toLocaleString()}件に到達`
             : ''

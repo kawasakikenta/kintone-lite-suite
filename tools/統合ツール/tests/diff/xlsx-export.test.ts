@@ -1523,6 +1523,22 @@ describe('diff/xlsx-export', () => {
 
     expect(worksheetInlineTexts(list, 'C', 2)).toEqual(['フォーム設定']);
     expect(summary).not.toContain('参考として別シートに掲載');
+    // 「このファイルの見方」も、この比較では 05 を変更一覧に含めていることと合わせる（再掲ではない）。
+    const guide = await readWorksheetByName(blob, 'このファイルの見方');
+    expect(guide).not.toContain('変更対象一覧・変更一覧・件数には含めていません');
+    expect(guide).toContain('この比較ではフィールド設定とレイアウト設定の両方は比べていないため、変更対象一覧・変更一覧・件数に含めています。');
+  });
+
+  it('「このファイルの見方」は、フィールド設定・レイアウト設定と一緒に比べたときだけ 05 を再掲として説明する', async () => {
+    const blob = buildDiffXlsxBlobWithSafeDefault({
+      scopes: ['fieldSettings', 'layoutSettings', 'formSettings'],
+      rows: [
+        { sectionKey: 'formSettings', type: 'changed', path: 'formSettings.properties[3].label', left: '顧客', right: '取引先' }
+      ]
+    });
+    const guide = await readWorksheetByName(blob, 'このファイルの見方');
+    expect(guide).toContain('03 と 04 の内容を別の形で再掲したものです。参考として残しており、変更対象一覧・変更一覧・件数には含めていません。');
+    expect(guide).not.toContain('変更対象一覧・変更一覧・件数に含めています');
   });
 
   it('omits the redundant whole-plugin-settings change from customer Excel', async () => {
