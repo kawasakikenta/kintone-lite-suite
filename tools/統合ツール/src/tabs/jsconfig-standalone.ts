@@ -10,6 +10,11 @@ import { RunCancelledError, createRequestSignal, isRunCancelledError, sleepUnles
 import { uniqueZipEntryName } from './record-query.js';
 import { createCancelReport, formatCancelledHeadline, isCancelStop } from './run-cancel-summary.js';
 import { KINTONE_ERROR_SCREEN_LIMIT, kintoneErrorDetailsOf, summarizeKintoneErrorDetails } from '../kintoneErrorDetail.js';
+import {
+  JS_CONFIG_BACKUP_NOTICE, JS_CONFIG_BACKUP_SET_RESTORE_GUIDE, buildJsConfigBackup, buildJsConfigBackupZip, describeIncompleteJsConfigBackups,
+  describeJsConfigBackupLine, describeJsConfigBackupSetLine, formatJsConfigBackupSize, jsConfigBackupRestoreGuide, jsConfigBackupZipName,
+  type JsConfigBackup
+} from './jsconfig-backup.js';
 
 export function formatFileSize(bytes: any): string {
   const n = Number(bytes);
@@ -195,8 +200,10 @@ export interface JsConfigPlanFile {
   fileKey: string;
   name: string;
   contentType: string;
-  /** JSON に本体が埋め込まれている場合（本番反映・プレビュー反映のバックアップ）。取得元に問い合わせずに使える */
+  /** JSON に本体が埋め込まれている場合（本番反映・プレビュー反映のバックアップ、JS/CSS 設定の反映前の保存）。取得元に問い合わせずに使える */
   embedded?: { base64: string; contentType: string };
+  /** バックアップ・反映前の保存のときに本体を取得できず、名前だけが残っている場合の理由（file._contentUnavailable） */
+  embeddedUnavailable?: string;
 }
 
 /**
@@ -279,7 +286,7 @@ function collectPlanFiles(parsed: any, payload: any): JsConfigPlanFile[] {
           contentType: typeof file.contentType === 'string' ? file.contentType : '',
           ...(embedded && typeof embedded === 'object' && typeof embedded.base64 === 'string'
             ? { embedded: { base64: embedded.base64, contentType: typeof embedded.contentType === 'string' ? embedded.contentType : '' } }
-            : {})
+            : typeof file._contentUnavailable === 'string' && file._contentUnavailable ? { embeddedUnavailable: file._contentUnavailable } : {})
         });
       });
     }
@@ -324,7 +331,7 @@ export function summarizeJsConfigCurrent(current: any, plan: JsConfigApplyPlan, 
   };
 }
 
-export function buildJsConfigApplyConfirmText(targetAppId: string, targetGuestId: string, plan: JsConfigApplyPlan, current?: JsConfigCurrentSummary, filePlan?: JsConfigFilePlan, source?: JsConfigFileSource | null): string {
+export function buildJsConfigApplyConfirmText(targetAppId: string, targetGuestId: string, plan: JsConfigApplyPlan, current?: JsConfigCurrentSummary, filePlan?: JsConfigFilePlan, source?: JsConfigFileSource | null, backup?: JsConfigBackup): string {
   const c = plan.counts;
   const nextTotal = c.desktopJs + c.desktopCss + c.mobileJs + c.mobileCss;
   const nowTotal = current ? current.desktopJs + current.desktopCss + current.mobileJs + current.mobileCss : 0;
@@ -337,6 +344,7 @@ export function buildJsConfigApplyConfirmText(targetAppId: string, targetGuestId
     current ? `この反映で外れる現在の設定: ${current.removed}件${current.removed && nowTotal && !nextTotal ? '（すべて外れます）' : ''}` : '',
     plan.dropped ? `type/url/fileKey が不足している ${plan.dropped}件は送信しません。` : '',
     ...(c.file ? describeJsConfigFilePlan(filePlan, source ?? null) : []),
+    backup ? describeJsConfigBackupLine(backup) : '',
     '本番には反映されません（管理画面から手動デプロイ）。実行しますか？'
   ].filter(Boolean).join('\n');
 }
@@ -408,6 +416,8 @@ export interface JsConfigFilePlan {
   onlyUnknownOrigin: boolean;
   /** 反映先のファイル本体を確認できず、同じ内容でも再利用しないもの（利用者に示す） */
   targetUnavailable: string[];
+  /** 確認のために取得した反映先のファイル本体（fileKey → Blob）。反映前の保存で取得し直さないために使い、使った後は呼び出し側で外す */
+  targetBlobs?: Map<string, Blob>;
 }
 
 const UNKNOWN_ORIGIN_REASON = '__unknown-file-origin__';
@@ -480,6 +490,10 @@ export async function planJsConfigFiles(
       result.items.push({ ...item, action: 'upload', size: state.byteSize });
       const blob = resolution.blobs.get(file.fileKey);
       if (blob) result.blobs.set(file.fileKey, blob);
+    } else if (state?.status === 'unavailable' && state.reason === UNKNOWN_ORIGIN_REASON && file.embeddedUnavailable) {
+      // 反映前の保存・バックアップで本体を取得できなかったファイル。名前しか残っていないため、反映先に同じキーが無ければ戻せない
+      otherProblems++;
+      result.problems.push(`${where}: 保存したときに本体を取得できなかったため、ファイルの本体がありません（${file.embeddedUnavailable}）。`);
     } else if (state?.status === 'unavailable' && state.reason === UNKNOWN_ORIGIN_REASON) {
       unknownOrigin++;
       result.problems.push(`${where}: 取得元のアプリが分かりません。`);
@@ -491,7 +505,44 @@ export async function planJsConfigFiles(
   }
   result.onlyUnknownOrigin = unknownOrigin > 0 && otherProblems === 0;
   result.targetUnavailable = resolution.targetUnavailable.map(item => `「${item.name}」（${item.reason}）`);
+  if (resolution.targetBlobs.size) result.targetBlobs = resolution.targetBlobs;
   return result;
+}
+
+/** 反映後も反映先の設定に残る fileKey（同じ枠でそのまま使う・同名同内容で再利用する反映先のファイル）。それ以外の反映先のファイルは全置換で外れる。 */
+export function keptTargetFileKeys(filePlan: JsConfigFilePlan | undefined): Set<string> {
+  const keys = new Set<string>();
+  for (const item of filePlan?.items || []) {
+    if (item.action === 'keep') keys.add(item.sourceFileKey);
+    else if (item.action === 'reuse' && item.targetFileKey) keys.add(item.targetFileKey);
+  }
+  return keys;
+}
+
+/** 反映前の保存を保存する（既定はブラウザのダウンロード）。保存できなければ、書き込む前に止める。 */
+function saveJsConfigBackupFile(save: ((fileName: string, blob: Blob) => void) | undefined, fileName: string, blob: Blob): void {
+  try {
+    (save || downloadBlob)(fileName, blob);
+  } catch (error: any) {
+    throw new Error(`反映前の設定を保存できないため、反映を中止しました。まだ書き込んでいません（${firstLine(error)}）。`);
+  }
+}
+
+/**
+ * 反映前の保存で本体を取得できなかったファイルがあるとき、書き込む前に止めて選ばせる（黙って進めない）。
+ * 確認を省く呼び出し（skipConfirm）では、allowIncompleteBackup を明示したときだけ進める。
+ */
+function acceptIncompleteJsConfigBackups(backups: JsConfigBackup[], p: { skipConfirm?: boolean; allowIncompleteBackup?: boolean }): boolean {
+  if (!backups.some(backup => backup.unavailable.length)) return true;
+  if (p.skipConfirm) return !!p.allowIncompleteBackup;
+  return kusConfirm(describeIncompleteJsConfigBackups(backups));
+}
+
+/** 保存した後に止まったときも、反映前の設定をどこに保存したかを示す（エラーの文の後ろに足す。1 行目は変えない）。 */
+function withJsConfigBackupNote(error: any, lines: string[]): any {
+  if (!error || typeof error !== 'object' || isRunCancelledError(error)) return error;
+  try { error.message = [String(error.message ?? ''), ...lines].join('\n'); } catch { /* 書き換えられないエラーはそのまま */ }
+  return error;
 }
 
 /** 反映先へ渡せないファイルがあるときのエラー文。1 行目に原因と次にすること、続けて対象のファイルを示す。 */
@@ -557,6 +608,8 @@ export function jsConfigPayloadWithFiles(payload: Record<string, unknown>, fileP
 
 /**
  * @param p.fileSource JSON を取得したアプリ。FILE 形式のファイルを別のアプリへ渡すとき、本体の取得元になる（無ければ取得元は分からない）
+ * @param p.saveBackup 反映前の保存を保存する（既定はブラウザのダウンロード）。最終確認の後、最初の書き込みの前に 1 回呼ぶ
+ * @param p.allowIncompleteBackup 確認を省く（skipConfirm）とき、本体を取得できなかったファイルがあっても反映する
  */
 export async function runApplyJsConfigStandalone(p, setStatus, setLogHtml) {
   const targetAppId = String(p.targetAppId || '').trim();
@@ -592,39 +645,72 @@ export async function runApplyJsConfigStandalone(p, setStatus, setLogHtml) {
   }
   const currentSummary = summarizeJsConfigCurrent(current, plan, filePlan);
 
-  if (!p.skipConfirm && !kusConfirm(buildJsConfigApplyConfirmText(targetAppId, guestId, plan, currentSummary, filePlan, fileSource))) {
+  // 反映前の保存: 反映先の今の設定を、FILE 形式のファイルの本体ごと JSON にする（読み取りのみ）。全置換で外れるファイルは、反映後は取り出せなくなるため。
+  // 保存（ダウンロード）は最終確認の後、最初の書き込み（アップロード）の前に行う。
+  const backupTarget = { appId: targetAppId, guestId };
+  if (collectJsConfigFileKeys(current).length) setStatus('反映前の設定を保存するため、反映先の JS/CSS ファイルを取得中...');
+  const backup = await buildJsConfigBackup(current, backupTarget, { cached: filePlan?.targetBlobs, keptFileKeys: keptTargetFileKeys(filePlan) });
+  if (filePlan) delete filePlan.targetBlobs;
+  // 本体を取得できなかったファイルがあれば、書き込む前に止めて選ばせる
+  if (!acceptIncompleteJsConfigBackups([backup], p)) {
+    setStatus('JS/CSS設定反映をキャンセルしました（反映前の設定を保存できないファイルがあるため、保存も書き込みもしていません）');
+    return;
+  }
+
+  if (!p.skipConfirm && !kusConfirm(buildJsConfigApplyConfirmText(targetAppId, guestId, plan, currentSummary, filePlan, fileSource, backup))) {
     setStatus('JS/CSS設定反映をキャンセルしました');
     return;
   }
 
-  // 別アプリのファイルは、最初の書き込み（設定の更新）より前に反映先へアップロードする。失敗・中止したら設定は書き込まない。
-  let payload = plan.payload;
-  if (filePlan) {
-    const uploaded = new Map<JsConfigFilePlanItem, string>();
-    const uploadCount = filePlan.items.filter(item => item.action === 'upload').length;
-    if (uploadCount) setStatus(`JS/CSSファイルを反映先へアップロード中...（${uploadCount}件）`);
-    try {
-      await uploadJsConfigFiles(filePlan, guestId, uploaded);
-    } catch (e: any) {
-      if (isRunCancelledError(e)) {
-        if (uploaded.size) setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc(`アップロードの途中で中止しました。反映先の設定は書き込んでいません。アップロード済みの ${uploaded.size}件は使われずに残りますが、設定には影響しません。`)}</pre>`);
-        throw e;
-      }
-      throw new Error(`${e?.message || String(e)}反映先の設定は書き込んでいません。${uploaded.size ? `\nアップロード済みの ${uploaded.size}件は使われずに残りますが、設定には影響しません。` : ''}`);
-    }
-    payload = jsConfigPayloadWithFiles(plan.payload, filePlan, uploaded);
-  }
+  // 本体を集めている間に中止されたら、保存も書き込みもしない
+  throwIfCancelled();
+  saveJsConfigBackupFile(p.saveBackup, backup.fileName, backup.blob);
+  const backupLines = [
+    `反映前の設定を保存しました: ${backup.fileName}（JS/CSS ${backup.counts.entries}件・FILE ${backup.counts.savedFiles}件の本体を含む）`,
+    ...(backup.unavailable.length ? [`本体を取得できなかった ${backup.unavailable.length}件は名前だけを保存しました: ${backup.unavailable.map(item => `${item.name}（${item.reason}）`).join('、')}`] : []),
+    jsConfigBackupRestoreGuide(backupTarget),
+    JS_CONFIG_BACKUP_NOTICE
+  ];
 
-  const body: Record<string, unknown> = { app: targetAppId, ...payload };
-  if (plan.scope) body.scope = plan.scope;
-  if (revision) body.revision = revision;
-  setStatus('JS/CSS設定を反映中...');
+  let payload = plan.payload;
   let res: any;
+  const uploaded = new Map<JsConfigFilePlanItem, string>();
   try {
-    // 応答が届かなかったときは、読み直して反映されていないと確かめたときだけ送り直す（settingsWrite.ts）。
-    res = await writeSettingsWithRevision('PUT', prefix, '/app/customize.json', body, { subject: 'JS/CSS設定の反映', howToCheck: JS_CONFIG_UNCONFIRMED_CHECK });
-  } catch (e) {
-    throw decorateRevisionConflict(e, 'JS/CSS設定の反映');
+    // 別アプリのファイルは、最初の書き込み（設定の更新）より前に反映先へアップロードする。失敗・中止したら設定は書き込まない。
+    if (filePlan) {
+      const uploadCount = filePlan.items.filter(item => item.action === 'upload').length;
+      if (uploadCount) setStatus(`JS/CSSファイルを反映先へアップロード中...（${uploadCount}件）`);
+      try {
+        await uploadJsConfigFiles(filePlan, guestId, uploaded);
+      } catch (e: any) {
+        if (isRunCancelledError(e)) throw e;
+        throw new Error(`${e?.message || String(e)}反映先の設定は書き込んでいません。${uploaded.size ? `\nアップロード済みの ${uploaded.size}件は使われずに残りますが、設定には影響しません。` : ''}`);
+      }
+      payload = jsConfigPayloadWithFiles(plan.payload, filePlan, uploaded);
+    }
+
+    const body: Record<string, unknown> = { app: targetAppId, ...payload };
+    if (plan.scope) body.scope = plan.scope;
+    if (revision) body.revision = revision;
+    setStatus('JS/CSS設定を反映中...');
+    try {
+      // 応答が届かなかったときは、読み直して反映されていないと確かめたときだけ送り直す（settingsWrite.ts）。
+      res = await writeSettingsWithRevision('PUT', prefix, '/app/customize.json', body, { subject: 'JS/CSS設定の反映', howToCheck: JS_CONFIG_UNCONFIRMED_CHECK });
+    } catch (e) {
+      throw decorateRevisionConflict(e, 'JS/CSS設定の反映');
+    }
+  } catch (e: any) {
+    if (isRunCancelledError(e)) {
+      // 中止の文はパネルが固定の文に置き換えるため、保存したことと（あれば）使われないアップロードはログに残す
+      const lines = [
+        uploaded.size ? `アップロードの途中で中止しました。反映先の設定は書き込んでいません。アップロード済みの ${uploaded.size}件は使われずに残りますが、設定には影響しません。` : '中止しました。反映先の設定は書き込んでいません。',
+        ...backupLines
+      ];
+      setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc(lines.join('\n'))}</pre>`);
+      throw e;
+    }
+    // 応答が届かず反映されたか分からないときも、戻し方が分かるよう保存したファイルを示す
+    throw withJsConfigBackupNote(e, backupLines);
   }
   const c = plan.counts;
   const logs = [
@@ -635,8 +721,8 @@ export async function runApplyJsConfigStandalone(p, setStatus, setLogHtml) {
     ...(filePlan?.items.length ? [`ファイル: アップロード ${countAction(filePlan, 'upload')}件 / 再利用 ${countAction(filePlan, 'reuse')}件 / そのまま ${countAction(filePlan, 'keep')}件`] : [])
   ].filter(Boolean);
 
-  setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc(logs.join('\n'))}</pre>`);
-  setStatus('反映先プレビューへ JS/CSS 設定を反映しました');
+  setLogHtml(`<pre style="margin:0;padding:10px;font-size:12px;white-space:pre-wrap">${esc([...logs, '', ...backupLines].join('\n'))}</pre>`);
+  setStatus('反映先プレビューへ JS/CSS 設定を反映しました（反映前の設定を保存しました）');
   return { revision: pickRevision(res) };
 }
 
@@ -681,6 +767,20 @@ export interface JsConfigMultiApplyResult {
   tone: 'ok' | 'warn' | 'err' | 'info';
   /** 補足（中止でアップロード済みのファイルが使われずに残った場合など） */
   note?: string;
+  /** 反映前の保存（最初の書き込みの前に保存した ZIP）。保存する前に止まった場合は無い */
+  backup?: JsConfigMultiBackupInfo;
+}
+
+export interface JsConfigMultiBackupInfo {
+  fileName: string;
+  /** ZIP に入れた反映先の数（事前確認で止まった反映先は入らない） */
+  targets: number;
+  /** 本体を保存した FILE 形式の件数（枠ごと） */
+  savedFiles: number;
+  /** 本体を取得できず名前だけを保存した件数 */
+  unavailable: number;
+  /** ZIP の大きさ */
+  byteSize: number;
 }
 
 export const JS_CONFIG_MULTI_STATUS_LABEL: Record<JsConfigMultiStatus, string> = {
@@ -729,6 +829,13 @@ export function renderJsConfigMultiResult(res: JsConfigMultiApplyResult): HTMLEl
   const root = el('div', '');
   root.appendChild(el('div', 'padding:8px 10px;font-size:12px;font-weight:700', res.headline));
   if (res.note) root.appendChild(el('div', 'padding:0 10px 8px;font-size:11px;color:#64748b', res.note));
+  if (res.backup) {
+    // 反映前の保存（保存したファイル名と戻し方）。書き込みの前に保存しているため、中止・失敗のときも示す
+    const box = el('div', 'margin:0 10px 8px;padding:6px 8px;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;overflow-wrap:anywhere');
+    box.setAttribute('data-kus-jsconfig-backup', '');
+    for (const line of describeJsConfigMultiBackup(res)) box.appendChild(el('div', '', line));
+    root.appendChild(box);
+  }
   const table = el('table', 'width:100%;font-size:11px;border-collapse:collapse');
   const headRow = el('tr', '');
   for (const label of ['反映先', '結果', '内容']) headRow.appendChild(el('th', 'text-align:left;padding:4px 6px', label));
@@ -763,6 +870,20 @@ export function renderJsConfigMultiResult(res: JsConfigMultiApplyResult): HTMLEl
   return root;
 }
 
+/** 複数の反映先の結果に示す、反映前の保存（保存したファイル名・戻し方・取扱注意）。 */
+export function describeJsConfigMultiBackup(res: JsConfigMultiApplyResult): string[] {
+  const backup = res.backup;
+  if (!backup) return [];
+  const written = res.counts.success + res.counts.unconfirmed;
+  return [
+    `反映前の設定を保存しました: ${backup.fileName}（${backup.targets}件の反映先・FILE ${backup.savedFiles}件の本体を含む・${formatJsConfigBackupSize(backup.byteSize)}）`,
+    backup.unavailable ? `本体を取得できなかった ${backup.unavailable}件は名前だけを保存しました（ZIP の INDEX.md に一覧）。` : '',
+    res.cancelled && written ? `中止する前に書き込んだ ${written}件は、この ZIP の JSON で戻せます。未実行の反映先には書き込んでいません。` : '',
+    JS_CONFIG_BACKUP_SET_RESTORE_GUIDE,
+    JS_CONFIG_BACKUP_NOTICE
+  ].filter(Boolean);
+}
+
 /** 事前確認で反映先ごとのファイルの確認が止まったことを、取得元が分からない場合と見分けるためのエラー。 */
 class FileProblemError extends Error {
   constructor(message: string, readonly plan: JsConfigFilePlan) { super(message); }
@@ -772,15 +893,20 @@ class FileProblemError extends Error {
  * 同じ JS/CSS 設定を、複数の反映先アプリのプレビューへ順に反映する（本番には反映しない）。
  *
  * 1. すべての反映先の現在の設定と revision を取得する。FILE 形式のファイルがあれば、反映先ごとに再利用かアップロードかを決める
- *    （読み取りのみ。失敗した反映先は理由を残し、反映しない）。
- * 2. 件数・置き換わる内容・アップロードするファイル・事前確認の失敗をまとめて 1 回だけ確認する。「いいえ」なら何も書き込まない。
- * 3. 事前確認で得た revision を送って 1 件ずつ反映する（FILE があれば、その反映先の書き込みの直前にアップロードする。
- *    アップロードに失敗した反映先には書き込まない）。競合・失敗は記録して次へ進み、中止されたら残りを「未実行（中止）」にする。
+ *    （読み取りのみ。失敗した反映先は理由を残し、反映しない）。あわせて反映先ごとに反映前の保存（ファイルの本体を埋め込んだ JSON）を作る。
+ *    本体を取得できなかったファイルがあれば、書き込む前に止めて選ばせる。
+ * 2. 件数・置き換わる内容・アップロードするファイル・反映前の保存・事前確認の失敗をまとめて 1 回だけ確認する。「いいえ」なら何も保存も書き込みもしない。
+ * 3. 反映前の保存を ZIP 1 つにまとめて保存してから、事前確認で得た revision を送って 1 件ずつ反映する（FILE があれば、その反映先の書き込みの直前に
+ *    アップロードする。アップロードに失敗した反映先には書き込まない）。競合・失敗は記録して次へ進み、中止されたら残りを「未実行（中止）」にする。
  *
- * @param p { targets: [{ appId, guestId?, appName? }], jsonText, skipConfirm?, fileSource? }
+ * @param p { targets: [{ appId, guestId?, appName? }], jsonText, skipConfirm?, fileSource?, saveBackup?, allowIncompleteBackup? }
  */
 export async function runApplyJsConfigMultiStandalone(
-  p: { targets: JsConfigMultiTarget[]; jsonText: string; skipConfirm?: boolean; /** JSON を取得したアプリ。FILE 形式のファイルの本体の取得元 */ fileSource?: JsConfigFileSource | null },
+  p: {
+    targets: JsConfigMultiTarget[]; jsonText: string; skipConfirm?: boolean; /** JSON を取得したアプリ。FILE 形式のファイルの本体の取得元 */ fileSource?: JsConfigFileSource | null;
+    /** 反映前の保存（ZIP）を保存する（既定はブラウザのダウンロード）。最終確認の後、最初の書き込みの前に 1 回呼ぶ */ saveBackup?: (fileName: string, blob: Blob) => void;
+    /** 確認を省く（skipConfirm）とき、本体を取得できなかったファイルがあっても反映する */ allowIncompleteBackup?: boolean;
+  },
   setStatus: (msg: string, err?: boolean) => void,
   /** 結果を結果欄へ出す（画面は renderJsConfigMultiResult で要素にする。kintone が返した文を HTML の文字列にしないため） */
   showResult: (result: JsConfigMultiApplyResult) => void
@@ -807,12 +933,16 @@ export async function runApplyJsConfigMultiStandalone(
   const total = targets.length;
   const results: JsConfigMultiTargetResult[] = [];
   const prechecked: Array<{ target: (typeof targets)[number]; revision: string; removed: number; nowTotal: number; filePlan?: JsConfigFilePlan }> = [];
+  /** 反映前の保存（prechecked と同じ順） */
+  const backups: JsConfigBackup[] = [];
   // 取得元の本体は反映先ごとに取得し直さない
   const sourceCache = new Map<string, Promise<Blob>>();
   let originBlocked = 0;
   let originSample: JsConfigFilePlan | undefined;
+  // 反映前の保存の日時（ZIP と中の JSON のファイル名をそろえる）
+  const backupAt = new Date();
 
-  // 1. 事前確認: 現在の設定と revision、FILE 形式のファイルの扱い（書き込みは行わない。中止はそのまま呼び出し元へ）
+  // 1. 事前確認: 現在の設定と revision、FILE 形式のファイルの扱い、反映前の保存（書き込みは行わない。中止はそのまま呼び出し元へ）
   for (let i = 0; i < total; i++) {
     const target = targets[i];
     setStatus(`[${i + 1}/${total}] 反映先の現在設定を確認中: ${multiTargetLabel(target)}`);
@@ -827,7 +957,12 @@ export async function runApplyJsConfigMultiStandalone(
         if (filePlan.problems.length) throw new FileProblemError(formatJsConfigFileProblems(filePlan, multiTargetLabel(target)), filePlan);
       }
       const summary = summarizeJsConfigCurrent(current, plan, filePlan);
+      // 反映前の保存（読み取りのみ）。確認のために取得した本体は取得し直さず、使った後は持ち続けない（反映先が多いとき、ZIP にする本体だけを残す）
+      if (collectJsConfigFileKeys(current).length) setStatus(`[${i + 1}/${total}] 反映前の設定を保存するため、ファイルを取得中: ${multiTargetLabel(target)}`);
+      const backup = await buildJsConfigBackup(current, target, { cached: filePlan?.targetBlobs, keptFileKeys: keptTargetFileKeys(filePlan), savedAt: backupAt });
+      if (filePlan) delete filePlan.targetBlobs;
       prechecked.push({ target, revision, removed: summary.removed, nowTotal: summary.desktopJs + summary.desktopCss + summary.mobileJs + summary.mobileCss, filePlan });
+      backups.push(backup);
     } catch (e: any) {
       if (isCancelStop(e)) throw e;
       if (e instanceof FileProblemError && e.plan.onlyUnknownOrigin) { originBlocked++; originSample = e.plan; }
@@ -842,6 +977,8 @@ export async function runApplyJsConfigMultiStandalone(
   const position = new Map(targets.map((t, i) => [`${t.appId}::${t.guestId}`, i]));
   const order = (r: { appId: string; guestId: string }) => position.get(`${r.appId}::${r.guestId}`) ?? -1;
   let note = '';
+  /** 反映前の保存（ZIP を保存した後だけ値を持つ） */
+  let backupInfo: JsConfigMultiBackupInfo | undefined;
   const finish = (declined: boolean, cancelled: boolean): JsConfigMultiApplyResult => {
     const counts = {
       total,
@@ -872,7 +1009,7 @@ export async function runApplyJsConfigMultiStandalone(
       tone = 'err';
     }
     results.sort((x, y) => order(x) - order(y));
-    return { declined, cancelled, results, counts, headline, tone, ...(note ? { note } : {}) };
+    return { declined, cancelled, results, counts, headline, tone, ...(note ? { note } : {}), ...(backupInfo ? { backup: backupInfo } : {}) };
   };
 
   if (!prechecked.length) {
@@ -881,6 +1018,14 @@ export async function runApplyJsConfigMultiStandalone(
     showResult(res);
     return res;
   }
+
+  const declinedResult = (): JsConfigMultiApplyResult => ({ declined: true, cancelled: false, results: [], counts: { total, success: 0, failed: 0, conflict: 0, unconfirmed: 0, notExecuted: 0 }, headline: '', tone: 'info' });
+  // 反映前の保存で本体を取得できなかったファイルがあれば、書き込む前に止めて選ばせる
+  if (!acceptIncompleteJsConfigBackups(backups, p)) {
+    setStatus('JS/CSS設定の複数反映をキャンセルしました（反映前の設定を保存できないファイルがあるため、保存も書き込みもしていません）');
+    return declinedResult();
+  }
+  const zipName = jsConfigBackupZipName(backups.map(backup => backup.target), backupAt);
 
   // 2. 最終確認（1 回だけ）
   if (!p.skipConfirm) {
@@ -904,13 +1049,35 @@ export async function runApplyJsConfigMultiStandalone(
       precheckFailures.length ? `現在の設定を確認できなかった ${precheckFailures.length}件は反映しません:` : null,
       precheckFailures.length ? summarizeList(precheckFailures.map((r) => `・${multiTargetLabel(r)}: ${r.message}`)) : null,
       '',
+      describeJsConfigBackupSetLine(backups, zipName),
       '本番には反映されません（管理画面から手動デプロイ）。1件ずつ順に反映し、途中の失敗・競合では残りを続けます。実行しますか？'
     ].filter((line): line is string => line !== null).join('\n');
     if (!kusConfirm(text)) {
       setStatus('JS/CSS設定の複数反映をキャンセルしました（何も書き込んでいません）');
-      return { declined: true, cancelled: false, results: [], counts: { total, success: 0, failed: 0, conflict: 0, unconfirmed: 0, notExecuted: 0 }, headline: '', tone: 'info' };
+      return declinedResult();
     }
   }
+
+  // 反映前の保存: 反映先ごとの JSON を ZIP 1 つにまとめ、保存してから書き込みを始める（保存できなければ何も書き込まない）
+  setStatus(`反映前の設定を ZIP にまとめています（${backups.length}件の反映先）...`);
+  let zip: Awaited<ReturnType<typeof buildJsConfigBackupZip>>;
+  try {
+    zip = await buildJsConfigBackupZip(backups, { savedAt: backupAt, fileName: zipName });
+  } catch (e: any) {
+    throw new Error(`反映前の設定を ZIP にまとめられないため、反映を中止しました。まだ書き込んでいません。\n${firstLine(e)}`);
+  }
+  // まとめている間に中止されたら、保存も書き込みもしない
+  throwIfCancelled();
+  saveJsConfigBackupFile(p.saveBackup, zip.fileName, zip.blob);
+  backupInfo = {
+    fileName: zip.fileName,
+    targets: backups.length,
+    savedFiles: backups.reduce((sum, backup) => sum + backup.counts.savedFiles, 0),
+    unavailable: backups.reduce((sum, backup) => sum + backup.unavailable.length, 0),
+    byteSize: zip.blob.size
+  };
+  // 保存した後は、反映先ごとの JSON を持ち続けない（反映先が多いときのメモリ）
+  backups.length = 0;
 
   // 3. 1 件ずつ反映（プレビューのみ。事前確認の revision を送り、外部の更新を上書きしない）
   let cancelled = false;

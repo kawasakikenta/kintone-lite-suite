@@ -10,7 +10,8 @@ import {
   type JsConfigFileSource
 } from '../../src/tabs/jsconfig-standalone';
 
-vi.mock('../../src/utils', async original => ({ ...await original<typeof import('../../src/utils')>(), kusConfirm: vi.fn() }));
+// 反映前の保存はブラウザのダウンロード（downloadBlob）で保存する。単体テストでは呼び出しを記録するだけにする。
+vi.mock('../../src/utils', async original => ({ ...await original<typeof import('../../src/utils')>(), kusConfirm: vi.fn(), downloadBlob: vi.fn() }));
 
 // 別アプリの FILE 形式（アップロード済みファイル）を反映する: 取得元から本体を取得し、反映先に同じ枠・同名・同内容のファイルがあれば再利用、
 // 無ければ反映先へアップロードして新しい fileKey で設定する。合成の kintone（customize.json と file.json）につないで確かめる。
@@ -133,7 +134,8 @@ describe('apply JS/CSS with FILE entries to another app', () => {
   it('does not upload when the target already uses the same fileKey in the same slot (round trip to the same app)', async () => {
     setApp('5', { ...emptyCurrent(), desktop: { js: [fileItem('src-a', 'a.js')], css: [] } });
     await runApplyJsConfigStandalone({ targetAppId: '5', jsonText: json, fileSource: source() }, vi.fn(), vi.fn());
-    expect(fileGets()).toEqual([]);
+    // 反映の判断には本体を使わない。反映前の保存のために、反映先のファイルの本体だけを 1 回取得する
+    expect(fileGets().map(c => c.url)).toEqual(['/k/v1/file.json?fileKey=src-a']);
     expect(posts()).toEqual([]);
     expect(puts()[0].body.desktop.js[0]).toEqual({ type: 'FILE', file: { fileKey: 'src-a' } });
     expect(vi.mocked(kusConfirm).mock.calls[0][0]).toContain('そのまま使う: 1件');

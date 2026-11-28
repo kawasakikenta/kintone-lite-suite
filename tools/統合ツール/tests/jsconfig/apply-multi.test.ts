@@ -6,7 +6,8 @@ import { JS_CONFIG_MULTI_STATUS_LABEL, describeJsConfigMultiDetail, runApplyJsCo
 /** 結果欄の表の行（結果・内容）の文字。 */
 const rowsText = (res: JsConfigMultiApplyResult) => res.results.map(r => `${JS_CONFIG_MULTI_STATUS_LABEL[r.status]} ${describeJsConfigMultiDetail(r)}`).join('\n');
 
-vi.mock('../../src/utils', async original => ({ ...await original<typeof import('../../src/utils')>(), kusConfirm: vi.fn() }));
+// 反映前の保存はブラウザのダウンロード（downloadBlob）で保存する。単体テストでは呼び出しを記録するだけにする。
+vi.mock('../../src/utils', async original => ({ ...await original<typeof import('../../src/utils')>(), kusConfirm: vi.fn(), downloadBlob: vi.fn() }));
 
 type Call = { method: string; url: string; body: any };
 let calls: Call[];
