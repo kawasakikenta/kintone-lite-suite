@@ -2966,6 +2966,11 @@ function customerRedundantSectionKeys(comparedSectionKeys: Set<string>): Set<str
   return reprintSectionKeys(comparedSectionKeys);
 }
 
+/** 比較したセクション（比較条件のセクションと、差分行のあるセクション）。再掲の判定に使う。 */
+function customerComparedSectionKeys(ctx: DiffXlsxContext, rowSectionKeys: Iterable<string>): Set<string> {
+  return new Set<string>([...(ctx.scopes || []), ...rowSectionKeys]);
+}
+
 function customerChangeType(row: DiffXlsxRow): CustomerDiffItem['changeType'] {
   if (row.moved || row.type === 'moved') return '並び順変更';
   if (row.type === 'added') return '追加';
@@ -4210,8 +4215,7 @@ function buildCustomerDiffItems(ctx: DiffXlsxContext, includeTableChildren = fal
   ));
   const items: CustomerDiffItem[] = [];
   const groupedRows = groupRowsBySection(actualRows);
-  const comparedSectionKeys = new Set<string>([...(ctx.scopes || []), ...groupedRows.keys()]);
-  const redundantSectionKeys = customerRedundantSectionKeys(comparedSectionKeys);
+  const redundantSectionKeys = customerRedundantSectionKeys(customerComparedSectionKeys(ctx, groupedRows.keys()));
   for (const [sectionKey, rows] of groupedRows) {
     const sectionLabel = customerSectionLabel(sectionKey);
     for (const row of rows) {
@@ -4735,6 +4739,8 @@ function customerDateTime(value: unknown): string {
 interface CustomerSummarySheetAvailability {
   hasIssues: boolean;
   hasFeatureSheets: boolean;
+  /** フォーム設定（05）を再掲として変更一覧・件数から外しているか（フィールド設定・レイアウト設定と一緒に比べたとき）。 */
+  formSettingsIsReprint: boolean;
 }
 
 /** このブックに載せる比較結果ID（全件の比較結果のもの。絞り込んだ出力でも同じ値）。 */
@@ -5772,7 +5778,12 @@ function buildCustomerGuideSections(
         },
         { label: '06_一覧設定', text: '「一覧名」でどの一覧の変更かを示します。' },
         { label: '13_アプリアクション', text: '「アクション種別」「アクション名」でどのアクションの変更かを示します。' },
-        { label: '05_フォーム設計情報', text: '03 と 04 の内容を別の形で再掲したものです。参考として残しており、変更対象一覧・変更一覧・件数には含めていません。' },
+        {
+          label: '05_フォーム設計情報',
+          text: availability.formSettingsIsReprint
+            ? '03 と 04 の内容を別の形で再掲したものです。参考として残しており、変更対象一覧・変更一覧・件数には含めていません。'
+            : 'フォーム設定（フィールドとレイアウトを別の形で返す設定）の変更です。この比較ではフィールド設定とレイアウト設定の両方は比べていないため、変更対象一覧・変更一覧・件数に含めています。'
+        },
         { label: '99_その他の設定', text: 'どの機能の設定か特定できなかった差分をまとめています。' }
       ]
     },
@@ -5849,7 +5860,11 @@ function buildCustomerDiffXlsxSheets(ctx: DiffXlsxContext): XlsxSheet[] {
   const apiSheets = buildCustomerApiDiffSheets(ctx, apiGroups, items);
   const availability: CustomerSummarySheetAvailability = {
     hasIssues: !!issues,
-    hasFeatureSheets: apiSheets.length > 0
+    hasFeatureSheets: apiSheets.length > 0,
+    formSettingsIsReprint: customerRedundantSectionKeys(customerComparedSectionKeys(
+      ctx,
+      (ctx.rows || []).filter((row) => row && row.type !== 'same').map(sectionKeyOfRow)
+    )).has('formSettings')
   };
   const summary = buildCustomerSummarySheet(ctx, items, apiGroups, availability);
   const sheets: XlsxSheet[] = [summary];

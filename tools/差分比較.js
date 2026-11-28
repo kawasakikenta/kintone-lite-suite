@@ -18103,6 +18103,9 @@ ${reviewChangeSummary(row, sourceValue, targetValue)}`;
   function customerRedundantSectionKeys(comparedSectionKeys) {
     return reprintSectionKeys(comparedSectionKeys);
   }
+  function customerComparedSectionKeys(ctx, rowSectionKeys) {
+    return /* @__PURE__ */ new Set([...ctx.scopes || [], ...rowSectionKeys]);
+  }
   function customerChangeType(row) {
     if (row.moved || row.type === "moved") return "並び順変更";
     if (row.type === "added") return "追加";
@@ -19032,8 +19035,7 @@ ${reviewChangeSummary(row, sourceValue, targetValue)}`;
     const actualRows = sourceRows.filter((row) => row.type !== "same" && (!row._displayOnly || includeTableChildren && row._expandedFromTable === true) && !(sectionKeyOfRow2(row) === "pluginSettings" && String(row.path || "").trim() === "pluginSettings" && row.type === "changed"));
     const items = [];
     const groupedRows = groupRowsBySection(actualRows);
-    const comparedSectionKeys = /* @__PURE__ */ new Set([...ctx.scopes || [], ...groupedRows.keys()]);
-    const redundantSectionKeys = customerRedundantSectionKeys(comparedSectionKeys);
+    const redundantSectionKeys = customerRedundantSectionKeys(customerComparedSectionKeys(ctx, groupedRows.keys()));
     for (const [sectionKey, rows] of groupedRows) {
       const sectionLabel2 = customerSectionLabel(sectionKey);
       for (const row of rows) {
@@ -20400,7 +20402,10 @@ ${item.target}` : item.target;
           },
           { label: "06_一覧設定", text: "「一覧名」でどの一覧の変更かを示します。" },
           { label: "13_アプリアクション", text: "「アクション種別」「アクション名」でどのアクションの変更かを示します。" },
-          { label: "05_フォーム設計情報", text: "03 と 04 の内容を別の形で再掲したものです。参考として残しており、変更対象一覧・変更一覧・件数には含めていません。" },
+          {
+            label: "05_フォーム設計情報",
+            text: availability.formSettingsIsReprint ? "03 と 04 の内容を別の形で再掲したものです。参考として残しており、変更対象一覧・変更一覧・件数には含めていません。" : "フォーム設定（フィールドとレイアウトを別の形で返す設定）の変更です。この比較ではフィールド設定とレイアウト設定の両方は比べていないため、変更対象一覧・変更一覧・件数に含めています。"
+          },
           { label: "99_その他の設定", text: "どの機能の設定か特定できなかった差分をまとめています。" }
         ]
       },
@@ -20472,7 +20477,11 @@ ${item.target}` : item.target;
     const apiSheets = buildCustomerApiDiffSheets(ctx, apiGroups, items);
     const availability = {
       hasIssues: !!issues,
-      hasFeatureSheets: apiSheets.length > 0
+      hasFeatureSheets: apiSheets.length > 0,
+      formSettingsIsReprint: customerRedundantSectionKeys(customerComparedSectionKeys(
+        ctx,
+        (ctx.rows || []).filter((row) => row && row.type !== "same").map(sectionKeyOfRow2)
+      )).has("formSettings")
     };
     const summary = buildCustomerSummarySheet(ctx, items, apiGroups, availability);
     const sheets = [summary];
