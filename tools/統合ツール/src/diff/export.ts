@@ -272,6 +272,22 @@ export function stringifyRowValueForDiff(value, path) {
   return stringifyForDiff(value);
 }
 
+/**
+ * 一部だけ確認できた項目（partialIssues）のうち、JS/CSS の本文を比べられず fileKey で比べたもの（JS/CSS設定）か。
+ * それ以外（プラグインの設定値を含めない設定JSONなど）は理由が違うので、画面・HTML では項目の理由をそのまま示す。
+ */
+export function isCustomizeBodyPartialIssue(issue: any): boolean {
+  return String(issue?.sectionKey || '') === 'customizeSettings';
+}
+
+/** 完了メッセージ・結果表の不完全の理由の件数（「本文未検証 N件」と「一部未検証 N件」に分ける）。 */
+export function partialIssueCountLabels(issues: readonly any[] | null | undefined): string[] {
+  const list = Array.isArray(issues) ? issues : [];
+  const body = list.filter(isCustomizeBodyPartialIssue).length;
+  const other = list.length - body;
+  return [body ? `本文未検証 ${body}件` : '', other ? `一部未検証 ${other}件` : ''].filter(Boolean);
+}
+
 export function getDiffExportContentLabel(mode) {
   return mode === 'withCompared'
     ? '比較設定込み（取扱注意）'
@@ -3093,6 +3109,8 @@ export function buildDiffHtml(sourceBundle, targetBundle, rows, scopes, ignoreKe
     .filter(Boolean))] as string[];
   const fetchIssues = Array.isArray(options.fetchIssues) ? options.fetchIssues : [];
   const partialIssues = Array.isArray(options.partialIssues) ? options.partialIssues : [];
+  const bodyPartialIssues = partialIssues.filter(isCustomizeBodyPartialIssue);
+  const otherPartialIssues = partialIssues.filter((issue) => !isCustomizeBodyPartialIssue(issue));
   const warning = options.warning || { threshold: 0, exceeded: false, total: withSameSections.length + fetchIssues.length };
   /** kintone-ui-component UMD / Kucs グローバルと一致させる */
   const KUC_REPORT_VERSION = '1.24.0';
@@ -3137,8 +3155,11 @@ export function buildDiffHtml(sourceBundle, targetBundle, rows, scopes, ignoreKe
     fetchIssues.length
       ? `設定取得に ${fetchIssues.length} 件失敗しています。取得失敗セクションは比較できていません。`
       : '',
-    partialIssues.length
-      ? `JS/CSS等の本文取得に ${partialIssues.length} 件の未検証があります。該当項目は本文ではなく fileKey 等で比較されています。`
+    bodyPartialIssues.length
+      ? `JS/CSS等の本文取得に ${bodyPartialIssues.length} 件の未検証があります。該当項目は本文ではなく fileKey 等で比較されています。`
+      : '',
+    otherPartialIssues.length
+      ? `設定の一部だけを比較した項目が ${otherPartialIssues.length} 件あります（残りは未検証です）。`
       : '',
     exportSelection.summary.truncated
       ? `HTML収録上限により表示用展開後の行が ${exportSelection.summary.omittedRows} 件省略されています。`
@@ -3355,7 +3376,8 @@ export function buildDiffHtml(sourceBundle, targetBundle, rows, scopes, ignoreKe
     engineTruncation && !actualDiffTruncation && Number(engineTruncation.droppedSame || 0) > 0
       ? `<div class="warn">ℹ 同一証跡は上限 ${Number(engineTruncation.sameLimit || 0)} 件まで収録し、${Number(engineTruncation.droppedSame || 0)} 件を省略しました。実差分の検出結果は完全です。</div>`
       : '',
-    partialIssues.length ? `<div class="warn">⚠ <b>本文未検証 ${partialIssues.length}件</b> — JS/CSS等の本文を取得できなかったため、該当項目は本文ではなく fileKey 等で比較しています。${partialIssues.map((issue) => `<div class="msg">${esc(issue.section || issue.sectionKey || '-')} / ${esc(getIssueSideLabel(issue.side))}: ${esc(issue.message || issue.reason || '本文を取得できませんでした')}</div>`).join('')}</div>` : '',
+    bodyPartialIssues.length ? `<div class="warn">⚠ <b>本文未検証 ${bodyPartialIssues.length}件</b> — JS/CSS等の本文を取得できなかったため、該当項目は本文ではなく fileKey 等で比較しています。${bodyPartialIssues.map((issue) => `<div class="msg">${esc(issue.section || issue.sectionKey || '-')} / ${esc(getIssueSideLabel(issue.side))}: ${esc(issue.message || issue.reason || '本文を取得できませんでした')}</div>`).join('')}</div>` : '',
+    otherPartialIssues.length ? `<div class="warn">⚠ <b>一部未検証 ${otherPartialIssues.length}件</b> — 設定の一部だけを比較しています（残りは未検証です）。${otherPartialIssues.map((issue) => `<div class="msg">${esc(issue.section || issue.sectionKey || '-')} / ${esc(getIssueSideLabel(issue.side))}: ${esc(withoutApiContextLines(issue.message || issue.reason || '一部データを取得できませんでした'))}</div>`).join('')}</div>` : '',
     fetchIssues.length ? `<details class="issue-box">
           <summary>API取得失敗 ${fetchIssues.length}件</summary>
           <table>

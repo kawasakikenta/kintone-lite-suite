@@ -46,7 +46,9 @@ function fixtures() {
     calls: [], fail: false,
     async invoke(name, args) {
       // 設定一括取得は第 2 引数の保存オプション（JS/CSSファイルの有無・フォルダ分け）も残す
-      this.calls.push({ name, input: args[0], ...(name === 'runSettingsExportStandalone' ? { options: { includeCustomizeFiles: args[1]?.includeCustomizeFiles, customizeFileLayout: args[1]?.customizeFileLayout, excludePluginConfig: args[1]?.excludePluginConfig, customizeFileOrderPrefix: args[1]?.customizeFileOrderPrefix } } : {}) });
+      // 設計書の単一出力は第 2 引数の対象（アプリID・読み込んだ設定JSON）、設定一括取得は対象アプリも残す
+      const designSource = name === 'runDesignExportStandalone' && args[1] ? { appId: args[1].appId, guestId: args[1].guestId, imported: !!args[1].importedBundle } : null;
+      this.calls.push({ name, input: args[0], ...(designSource ? { source: designSource } : {}), ...(name === 'runSettingsExportStandalone' ? { apps: (args[1]?.apps || []).map(app => [app.appId, app.guestId || '']), options: { includeCustomizeFiles: args[1]?.includeCustomizeFiles, customizeFileLayout: args[1]?.customizeFileLayout, excludePluginConfig: args[1]?.excludePluginConfig, customizeFileOrderPrefix: args[1]?.customizeFileOrderPrefix } } : {}) });
       const status = args.find(arg => typeof arg === 'function');
       status?.('サンプルデータを処理中…');
       await new Promise(resolve => setTimeout(resolve, 130));
@@ -275,6 +277,20 @@ async function main() {
           await button('内容を確認する').click();
           assert.match(await stage(1).innerText(), /ファイル名\s*売上/, 'CSV出力: 詳細設定の入力を確認画面に反映する');
           await button('対象・条件を変更').click();
+          // アプリIDの先頭の 0: 対象表の「7, 07」は App 7 の 1 件。確認画面も 1 件（ZIP ではなく CSV）で、出力にも「7」を 1 件だけ渡す
+          await appId.fill('7, 07');
+          await appId.dispatchEvent('change');
+          await button('内容を確認する').click();
+          const zeroCsv = await stage(1).innerText();
+          assert.match(zeroCsv, /対象\s*#7 · 本番\s*絞り込み条件/, 'CSV出力: 「7, 07」は確認画面の対象で 1 件');
+          assert.doesNotMatch(zeroCsv, /#07/, 'CSV出力: 確認画面に「07」を別のアプリとして出さない');
+          assert.match(zeroCsv, /保存形式\s*CSV（/, 'CSV出力: 「7, 07」は 1 アプリの CSV として保存する');
+          await button(defaultAction).click(); await idle();
+          assert.deepEqual((await page.evaluate(() => window.__workflowFixture.calls.at(-1))).input.apps.map(app => app.appId), ['7'], 'CSV出力: 「7, 07」は App 7 を 1 回だけ出力する');
+          await page.evaluate(() => { window.__workflowFixture.calls = []; });
+          await button('対象・条件を変更').click();
+          for (const input of (await page.locator('.kus-lp__apptable input[aria-label="アプリID"]').all()).slice(1)) await input.fill('');
+          await appId.fill('202');
         }
         if (id === 'field') {
           assert.equal(await button('内容を確認する').isDisabled(), true);
@@ -363,7 +379,20 @@ async function main() {
           assert.equal(batchCall.name, 'runProcessBatchZipStandalone');
           assert.deepEqual(batchCall.input.apps.map(app => app.appId), ['202', '303'], 'プロセス図: 表の全行を一括出力へ渡す');
           assert.match(await stage(2).innerText(), /結果 2件: プロセス管理あり 2/);
+          // アプリIDの先頭の 0: 対象表の「7, 07」は App 7 の 1 件。確認画面も 1 件で、取得にも「7」を 1 件だけ渡す
           await button('対象・条件を変更').click();
+          for (const input of (await page.locator('.kus-lp__apptable input[aria-label="アプリID"]:visible').all()).slice(1)) await input.fill('');
+          await batchApp.fill('7, 07');
+          await batchApp.dispatchEvent('change');
+          assert.equal(await button('内容を確認する').isEnabled(), true, 'プロセス図: 一括出力の「07」も App 7 として受け付ける');
+          await button('内容を確認する').click();
+          const zeroProcess = await stage(1).innerText();
+          assert.match(zeroProcess, /対象アプリ\s*1件\s*#7/, 'プロセス図: 「7, 07」は確認画面で 1 件');
+          assert.doesNotMatch(zeroProcess, /#07/, 'プロセス図: 確認画面に「07」を別のアプリとして出さない');
+          await button('複数アプリのプロセス図をZIPで保存').click(); await idle();
+          assert.deepEqual((await page.evaluate(() => window.__workflowFixture.calls.at(-1))).input.apps.map(app => app.appId), ['7'], 'プロセス図: 「7, 07」は App 7 を 1 件だけ取得する');
+          await button('対象・条件を変更').click();
+          await batchApp.fill('202');
           await chooseAction(defaultAction);
         }
         if (id === 'field') {
@@ -384,6 +413,17 @@ async function main() {
           assert.equal(multiCall.name, 'runFieldApplyMultiStandalone');
           assert.deepEqual(multiCall.input.targets.map(t => t.appId), ['401', '402']);
           assert.match(await stage(2).innerText(), /2 件の反映先への反映が完了/);
+          // アプリIDの先頭の 0: 反映先の表の「7, 07」は App 7 の 1 件。確認画面の反映先と件数も、書き込みに渡す反映先も「7」の 1 件
+          await button('対象・条件を変更').click();
+          for (const input of (await page.locator('.kus-lp__apptable input[aria-label="アプリID"]:visible').all()).slice(1)) await input.fill('');
+          await multiApp.fill('7, 07');
+          await multiApp.dispatchEvent('change');
+          await button('内容を確認する').click();
+          const zeroField = await stage(1).innerText();
+          assert.match(zeroField, /1 件のアプリ · プレビュー\s*#7 · プレビュー/, 'フィールド追加: 「7, 07」は確認画面の反映先で 1 件');
+          assert.doesNotMatch(zeroField, /#07/, 'フィールド追加: 確認画面に「07」を別の反映先として出さない');
+          await button('複数の反映先プレビューへ反映').click(); await idle();
+          assert.deepEqual((await page.evaluate(() => window.__workflowFixture.calls.at(-1))).input.targets.map(t => t.appId), ['7'], 'フィールド追加: 「7, 07」は App 7 へ 1 回だけ反映する');
           await button('対象・条件を変更').click();
           await chooseAction(defaultAction);
         }
@@ -447,6 +487,17 @@ async function main() {
           assert.deepEqual(multiCall.input.targets.map(t => t.appId), ['401', '402']);
           assert.deepEqual(multiCall.input.fileSource.knownFileKeys, ['src-1'], 'JS/CSS: 取得元のファイル（fileKey）を複数反映に渡す');
           assert.match(await stage(2).innerText(), /2 件の反映先への反映が完了/);
+          // アプリIDの先頭の 0: 反映先の表の「7, 07」は App 7 の 1 件。確認画面の反映先と件数も、書き込みに渡す反映先も「7」の 1 件
+          await button('対象・条件を変更').click();
+          for (const input of (await page.locator('.kus-lp__apptable input[aria-label="アプリID"]:visible').all()).slice(1)) await input.fill('');
+          await multiApp.fill('7, 07');
+          await multiApp.dispatchEvent('change');
+          await button('内容を確認する').click();
+          const zeroJs = await stage(1).innerText();
+          assert.match(zeroJs, /1件のプレビュー\s*・#7 · プレビュー/, 'JS/CSS: 「7, 07」は確認画面の反映先で 1 件');
+          assert.doesNotMatch(zeroJs, /#07/, 'JS/CSS: 確認画面に「07」を別の反映先として出さない');
+          await page.getByRole('button', {name:'複数の反映先プレビューへ反映',exact:true}).click(); await idle();
+          assert.deepEqual((await page.evaluate(() => window.__workflowFixture.calls.at(-1))).input.targets.map(t => t.appId), ['7'], 'JS/CSS: 「7, 07」は App 7 へ 1 回だけ反映する');
         }
         if (id === 'er') {
           // 設定JSON・ZIP から作る: 詳細設定で読み込むと、起点を読み込んだアプリにし、kintone に問い合わせずに作ることを確認画面と 1 画面目に示す
@@ -510,6 +561,21 @@ async function main() {
           await button('内容を確認する').click();
           await button(defaultAction).click(); await idle();
           assert.equal(await retry.isVisible(), false, '設定一括取得: 取り直して全アプリ取得できたら操作を消す');
+          // アプリIDの先頭の 0: 「7, 07」は同じアプリ。確認画面も 1 件にし、取得に渡すアプリIDも「7」にそろえる。
+          // 取り直しの表にも、実行前の表のアプリ名を引き継ぐ（「07」と入れた行でも）
+          await button('対象・条件を変更').click();
+          for (const input of await page.locator('.kus-lp__apptable input[aria-label="ゲストスペースID"]:visible').all()) await input.fill('');
+          for (const input of (await tableApp.all()).slice(1)) await input.fill('');
+          await tableApp.first().fill('7, 07');
+          await tableApp.first().dispatchEvent('change');
+          await page.evaluate(() => { window.__workflowFixture.retryApps = [{ appId: '7', guestId: '', appName: '', reason: 'failed' }]; });
+          await button('内容を確認する').click();
+          const zeroReview = await stage(1).innerText();
+          assert.match(zeroReview, /対象アプリ\s*#7 · 本番/, '設定一括取得: 確認画面は先頭の 0 を外したアプリID');
+          assert.doesNotMatch(zeroReview, /#07/, '設定一括取得: 「7, 07」を 2 件として示さない');
+          await button(defaultAction).click(); await idle();
+          assert.deepEqual((await page.evaluate(() => window.__workflowFixture.calls.at(-1))).apps, [['7', '']], '設定一括取得: 「7, 07」は App 7 を 1 件だけ渡す');
+          await page.evaluate(() => { window.__workflowFixture.retryApps = []; });
           await button('対象・条件を変更').click();
           await tableApp.first().fill('202');
           await page.locator('.kus-lp__apptable input[aria-label="ゲストスペースID"]:visible').first().fill('');
@@ -605,7 +671,29 @@ async function main() {
             assert.equal(call.input.format, format, `設計書: ${label} の形式を渡す`);
             assert.equal(call.input.preview, true, `設計書: ${label} にプレビュー取得を渡す`);
           }
+          // アプリIDの先頭の 0: 「0202」も App 202。読み込んだ設定JSONを使い、kintone に「0202」を問い合わせない
+          // （設定取得・ER図・設計書の一括出力と同じく、7 と 07 を同じアプリにする）
           await button('対象・条件を変更').click();
+          const designJson = path.join(OUT, 'design-settings.json');
+          fs.writeFileSync(designJson, JSON.stringify({ apps: [{ appId: '202', guestId: '', preview: false, fetchedAt: '2026-11-20T01:39:00.000Z', meta: { sectionRevisions: {} }, sections: { appSettings: { name: '案件' } } }] }), 'utf8');
+          await openAdvanced();
+          await page.locator('input.kus-lp__file').setInputFiles(designJson);
+          await page.waitForSelector('[data-import-status="loaded"]');
+          await closeAdvanced();
+          const zeroApp = page.getByRole('textbox', { name: 'アプリID', exact: true }).first();
+          await zeroApp.fill('0202');
+          await chooseAction('HTML設計書を保存');
+          await button('内容を確認する').click();
+          assert.match(await stage(1).innerText(), /対象\s*#202 · 読込済みJSON[\s\S]*取得元\s*読み込んだ設定JSON/, '設計書: 「0202」も読み込んだ App 202 の設定JSONを使う（確認画面）');
+          await button('HTML設計書を保存').click(); await idle();
+          assert.deepEqual((await page.evaluate(() => window.__workflowFixture.calls.at(-1))).source, { appId: '202', guestId: '', imported: true }, '設計書: 「0202」も App 202 として、読み込んだ設定JSONで作る');
+          await button('対象・条件を変更').click();
+          await chooseAction('全対象をHTML ZIPで保存');
+          await button('内容を確認する').click();
+          assert.match(await stage(1).innerText(), /対象\s*#202 · 読込済みJSON/, '設計書: 一括出力の確認画面も「0202」を読み込んだ App 202 にする');
+          await button('対象・条件を変更').click();
+          await openAdvanced(); await button('読込解除').click(); await closeAdvanced();
+          await zeroApp.fill('202');
           await chooseAction(defaultAction);
         }
         if (id === 'record') {

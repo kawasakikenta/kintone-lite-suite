@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeDiffRows } from '../../src/diff/engine';
-import { collectPartialComparisonIssues } from '../../src/tabs/diff-standalone';
+import { collectPartialComparisonIssues, runDiffStandalone } from '../../src/tabs/diff-standalone';
 import { PLUGIN_CONFIG_OMITTED_KIND, PLUGIN_CONFIG_OMITTED_MESSAGE } from '../../src/pluginConfigMarker';
 
 // 設定一括取得で「プラグインの設定値を含めない」を選んだ設定JSONは、プラグインの一覧だけを持つ。
@@ -38,6 +38,19 @@ describe('diff/engine プラグインの設定値を含めない設定JSON', () 
     const issues = collectPartialComparisonIssues(source, target);
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatchObject({ sectionKey: 'pluginSettings', side: 'source', message: PLUGIN_CONFIG_OMITTED_MESSAGE });
+  });
+
+  it('完了メッセージは「本文未検証」ではなく「一部未検証」と数える（JS/CSS の本文の未検証と分ける）', async () => {
+    const bundle = (appId: string, pluginSettings: any) => ({ appId, guestId: '', preview: false, meta: { sectionRevisions: {} }, sections: { pluginSettings } });
+    const result = await runDiffStandalone({
+      source: { appId: '1' },
+      target: { appId: '2' },
+      scopes: ['pluginSettings'],
+      importedSourceBundle: bundle('1', omitted([plugin('p1')])),
+      importedTargetBundle: bundle('2', { plugins: [plugin('p1', { _config: { apiKey: 'secret-1' } })] })
+    } as any);
+    expect(result.summary.text).toContain('⚠ 結果は不完全（一部未検証 1件）');
+    expect(result.summary.text).not.toContain('本文未検証');
   });
 
   it('両側とも設定値を持つ通常の比較は変わらない（設定値の違いを差分にする）', () => {

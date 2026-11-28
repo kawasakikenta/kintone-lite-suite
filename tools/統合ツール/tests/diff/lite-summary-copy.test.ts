@@ -64,6 +64,29 @@ describe('差分比較: 結果の要約をコピー', () => {
     expect(text).toContain('ビュー設定（比較先）: 権限がありません。');
   });
 
+  it('プラグインの設定値を含めない設定JSONの未検証は、JS/CSS の本文の制約とは言わず、理由をそのまま示す', () => {
+    const omitted = { sectionKey: 'pluginSettings', section: 'プラグイン(※)', side: 'source', message: 'プラグインの設定値は含めずに保存しています（プラグインの一覧だけです）', files: [] };
+    const text = buildLiteDiffSummaryText(cache(rows, { partialIssues: [omitted] }));
+    expect(text).toContain('プラグイン(※)（比較元）: プラグインの設定値は含めずに保存しています（プラグインの一覧だけです）');
+    expect(text).not.toContain('fileKey');
+    expect(text).not.toContain('本文');
+    const overview = renderLiteDiffOverviewHtml(cache(rows, { partialIssues: [omitted] }), { announce: false });
+    expect(overview).toContain('プラグインの設定値は含めずに保存しています');
+    expect(overview).not.toContain('fileKey');
+    // JS/CSS の本文の未検証と一緒のときは、それぞれの文で示す
+    const body = { sectionKey: 'customizeSettings', section: 'JS/CSS設定', side: 'target', message: '一部ファイルは本文比較を省略し、fileKey で比較します', files: [{ fileName: 'big.js', fileKey: 'k1', reason: 'too-large' }] };
+    const both = buildLiteDiffSummaryText(cache(rows, { partialIssues: [omitted, body] }));
+    expect(both).toContain('1 件は本文を比較できず fileKey だけで比較しました（本文内容は未検証です）。JS/CSS設定（比較先）: big.js');
+    expect(both).toContain('プラグイン(※)（比較元）: プラグインの設定値は含めずに保存しています');
+    // 差分 0 件で、不完全の理由が一部未検証だけのときは、無い取得失敗・件数上限の解消を促さない
+    const onlyPartial = buildLiteDiffSummaryText(cache([], { partialIssues: [omitted] }));
+    expect(onlyPartial).toContain('結果: 比較結果は不完全です。差分なしとは判断できません。下の注意の範囲は確認できていません。');
+    expect(onlyPartial).not.toContain('取得失敗または件数上限');
+    expect(buildLiteDiffSummaryText(cache([], {
+      fetchIssues: [{ sectionKey: 'viewSettings', section: 'ビュー設定', side: 'target', message: '権限がありません。' }]
+    }))).toContain('差分なしとは判断できません。取得失敗または件数上限を解消して再比較してください。');
+  });
+
   it('差分が無いときは一致と示し、セクション別の行を出さない', () => {
     const text = buildLiteDiffSummaryText(cache([rows[3]]));
     expect(text).toContain('結果: 選択した設定に差分はありません。比較元と比較先は一致しています（同一 1 件）。');

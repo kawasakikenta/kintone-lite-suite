@@ -734,5 +734,35 @@ module.exports = async function verifyDeployEngine({ page, script, out }) {
   assert.equal((await assertOnlyDeployWrites('11 レコード数')).posts.length, 0);
   ok('engine: record count of apps with removed fields (read-only, never blocks)');
 
+  // =========================================================================
+  // 12. 対象アプリ表のアプリIDの先頭の 0: 「7」と「07」の 2 行は App 7 の 1 件。
+  //     変更の確認・最終確認に出す対象も、読み取り・依頼する対象も App 7 だけ（「07」を問い合わせず、2 回依頼しない）
+  // =========================================================================
+  await reset({ apps: [addedApp('7', '受注')] });
+  await setTargets(['7', '07']);
+  assert.deepEqual(await rowsOf().evaluateAll(rows => rows.map(row => row.querySelector('input[aria-label="アプリID"]').value)), ['7', '07'], '12: 入力欄の文字は変えない');
+  assert.equal(await button('未公開の変更を確認する').isEnabled(), true, '12: 表の「07」は App 7 として受け付ける');
+  assert.match(await page.locator('.kus-dp-count').innerText(), /^1 アプリ（最大 1000）$/, '12: 「7, 07」は 1 アプリと数える');
+  await inspect();
+  assert.equal(await page.locator('tr.kus-dp-row').count(), 1, '12: 変更の確認は App 7 の 1 行');
+  assert.match(await reviewRow('7').innerText(), /受注[\s\S]*変更あり/);
+  await toConfirm();
+  {
+    const targets = await facts('targets').innerText();
+    assert.match(targets, /対象アプリ（1 アプリ）[\s\S]*受注（#7）/, '12: 最終確認の対象は App 7 の 1 件');
+    assert.doesNotMatch(targets, /#07/, '12: 最終確認に「07」を別のアプリとして出さない');
+  }
+  await confirmAndRun(7);
+  {
+    const run = await assertOnlyDeployWrites('12 先頭の 0');
+    assert.equal(getsOf(run, call => String(call.params.app ?? '') === '07').length, 0, '12: kintone に「07」を問い合わせない');
+    assert.equal(run.posts.length, 1, '12: 依頼は 1 回');
+    assert.deepEqual(run.posts[0].body, { apps: [{ app: '7', revision: '12' }] }, '12: App 7 を 1 件だけ依頼する');
+    assert.equal(run.downloads.length, 1, '12: バックアップは 1 回');
+    assert.equal((await backupJson(0)).bundles.length, 1, '12: バックアップも App 7 の 1 件');
+  }
+  assert.match(await statusText(), /^1 アプリを本番へ反映しました。$/);
+  ok('engine: leading zero in the target table is the same app');
+
   return checks;
 };
