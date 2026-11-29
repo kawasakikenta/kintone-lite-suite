@@ -1901,6 +1901,54 @@ async function main() {
         assert.deepEqual(problems, []);
         return `編集の画面の中の操作 ${stops} 個`;
       });
+
+      await check('focus: ダイアログを開いている間は、背面に効くショートカット（Delete・Alt+2・Ctrl+B・+・Ctrl+F）を受けず、Ctrl+K・Esc は使える', async () => {
+        const viewer = await openViewer(browser, generated.business.file);
+        const { page } = viewer;
+        const snapshot = () => page.evaluate(() => ({
+          removed: cy.getElementById('a110').hasClass('app-manual-hidden'),
+          view: document.querySelector('.view-tab[aria-selected="true"]').id,
+          sidebarCollapsed: document.getElementById('sidebar').classList.contains('collapsed'),
+          zoom: Math.round(cy.zoom() * 1000)
+        }));
+        await page.evaluate(() => { cy.elements().unselect(); cy.getElementById('a110').select(); });
+        const before = await snapshot();
+        const tried = [];
+        for (const dialog of ['help', 'modal', 'editor']) {
+          if (dialog === 'help') await page.locator('#help-btn').click();
+          if (dialog === 'modal') { await page.locator('#export-menu > .tb-menu-btn').click(); await page.locator('#export-menu [data-action="mermaid"]').click(); }
+          if (dialog === 'editor') { await page.locator('#edit-menu > .tb-menu-btn').click(); await page.locator('#edit-menu [data-action="add-note"]').click(); await page.waitForTimeout(100); await page.locator('#editor [data-action="editor-close"]').focus(); }
+          await page.waitForTimeout(150);
+          const box = { help: '#help-box', modal: '#modal', editor: '#editor' }[dialog];
+          for (const key of ['Delete', 'Alt+2', 'Control+b', '+', 'Control+f']) {
+            await page.keyboard.press(key);
+            await page.waitForTimeout(120);
+            const now = await snapshot();
+            assert.deepEqual(now, before, `${dialog}: ${key} で背面の図・表示が変わりました`);
+            assert.equal((await focusAt(page, box)).inside, true, `${dialog}: ${key} でフォーカスがダイアログの外へ移りました`);
+            tried.push(`${dialog} ${key}`);
+          }
+          // Ctrl+K はダイアログの上にコマンドパレットを開き、閉じるとダイアログへ戻る
+          await page.keyboard.press('Control+k');
+          await page.waitForTimeout(120);
+          assert.equal(await overlayOpen(page, 'cmd-overlay'), true, `${dialog}: Ctrl+K でコマンドパレットが開きません`);
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(120);
+          assert.equal((await focusAt(page, box)).inside, true, `${dialog}: コマンドパレットを閉じたあと、ダイアログへ戻りません`);
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(150);
+          assert.deepEqual(await inertElements(page), [], `${dialog}: 閉じたあとに背面の inert が残っています`);
+        }
+        // ダイアログを閉じれば、同じショートカットが図に効く
+        await page.evaluate(() => document.activeElement && document.activeElement.blur());
+        await page.keyboard.press('Delete');
+        await page.waitForTimeout(150);
+        assert.equal((await snapshot()).removed, true, 'ダイアログを閉じたあとに Delete で図から削除できません');
+        const problems = [...viewer.errors, ...viewer.blocked];
+        await viewer.context.close();
+        assert.deepEqual(problems, []);
+        return `${tried.length} 通り`;
+      });
     }
 
     console.log('CSP（埋め込んだスクリプトだけをハッシュで許可し、イベント属性を使わない）');

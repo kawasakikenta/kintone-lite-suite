@@ -8931,16 +8931,23 @@ function closeTransientUi(){\r
 }\r
 document.addEventListener("keydown",e=>{\r
   if(e.key==="Tab"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){ trapModalTab(e); return; }\r
+  // ダイアログを開いている間は、背面（図・表・アプリ一覧）に効くショートカットを受けない。\r
+  // 受けるのは Ctrl+K（ダイアログの上にコマンドパレット）・Ctrl+P・F11・Esc と、コマンドパレットの中の矢印キー・Enter だけ\r
+  const inDialog=erDialogOpen();\r
   if(e.key==="k"&&(e.ctrlKey||e.metaKey)){e.preventDefault();openCmd();}\r
-  if(e.key==="b"&&(e.ctrlKey||e.metaKey)){e.preventDefault();toggleSidebar();}\r
-  // 検索欄は操作バーにある。引き出しを開いている間は操作バーに移れないため、引き出しを閉じてから移る\r
-  if(e.key==="f"&&(e.ctrlKey||e.metaKey)){e.preventDefault();closeSidebarDrawer();document.getElementById("search-box").focus();document.getElementById("search-box").select();}\r
+  if(!inDialog){\r
+    if(e.key==="b"&&(e.ctrlKey||e.metaKey)){e.preventDefault();toggleSidebar();}\r
+    // 検索欄は操作バーにある。引き出しを開いている間は操作バーに移れないため、引き出しを閉じてから移る\r
+    if(e.key==="f"&&(e.ctrlKey||e.metaKey)){e.preventDefault();closeSidebarDrawer();document.getElementById("search-box").focus();document.getElementById("search-box").select();}\r
+  }\r
   if(e.key==="p"&&(e.ctrlKey||e.metaKey)&&!e.shiftKey){e.preventDefault();printDiagram();}\r
-  if(e.altKey&&!e.ctrlKey&&!e.metaKey&&["1","2","3"].includes(e.key)){e.preventDefault();setView(["diagram","apps","relations"][Number(e.key)-1]);}\r
-  if(e.key==="F"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();toggleFocusMode();}\r
-  if(e.key==="P"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();togglePinFromSelection();}\r
-  if(e.key==="0"&&(e.ctrlKey||e.metaKey)){e.preventDefault();fit();}\r
-  if((e.key==="z"||e.key==="Z")&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!isTypingTarget(e.target)){e.preventDefault();undoLast();}\r
+  if(!inDialog){\r
+    if(e.altKey&&!e.ctrlKey&&!e.metaKey&&["1","2","3"].includes(e.key)){e.preventDefault();setView(["diagram","apps","relations"][Number(e.key)-1]);}\r
+    if(e.key==="F"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();toggleFocusMode();}\r
+    if(e.key==="P"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();togglePinFromSelection();}\r
+    if(e.key==="0"&&(e.ctrlKey||e.metaKey)){e.preventDefault();fit();}\r
+    if((e.key==="z"||e.key==="Z")&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!isTypingTarget(e.target)){e.preventDefault();undoLast();}\r
+  }\r
   if(e.key==="Escape"){\r
     // いちばん上のダイアログだけを閉じる（ダイアログから開いたコマンドパレットなら、元のダイアログへ戻る。\r
     // 開いたボタンが「⋯」の中にあるときに「⋯」まで閉じると、戻る先が消えるため、メニューなどは閉じない）\r
@@ -8953,7 +8960,7 @@ document.addEventListener("keydown",e=>{\r
     if(isDrawerLayout()&&sidebarIsOpen()){ closeSidebar(); return; }\r
     closeDetail();toggleAnalysisPanel(false);clearFocus(true);clearAnalysisHighlight();\r
   }\r
-  if((e.key==="Delete"||e.key==="Backspace")&&!isTypingTarget(e.target)&&activeView==="diagram"){\r
+  if((e.key==="Delete"||e.key==="Backspace")&&!inDialog&&!isTypingTarget(e.target)&&activeView==="diagram"){\r
     const selEdges=cy.edges(":selected");\r
     const selNotes=cy.nodes(".note-node:selected");\r
     const selNodes=cy.nodes(":selected").not(".app-manual-hidden").not(".note-node");\r
@@ -8965,8 +8972,8 @@ document.addEventListener("keydown",e=>{\r
     }\r
   }\r
   if(!isTypingTarget(e.target)){\r
-    if(e.key==="?"||(e.key==="/"&&e.shiftKey)){e.preventDefault();openHelp();}\r
-    if(activeView==="diagram"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){\r
+    if(!inDialog&&(e.key==="?"||(e.key==="/"&&e.shiftKey))){e.preventDefault();openHelp();}\r
+    if(!inDialog&&activeView==="diagram"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){\r
       if(e.key==="+"||e.key==="="){e.preventDefault();zoomIn();}\r
       if(e.key==="-"||e.key==="_"){e.preventDefault();zoomOut();}\r
       if(e.key==="0"){e.preventDefault();zoomReset();}\r
