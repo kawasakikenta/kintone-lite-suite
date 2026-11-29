@@ -1718,6 +1718,7 @@ async function runVariant(browser, variant, bundleSource, fixture, outDir) {
   let objectiveStates = null;
   let browserZoom = null;
   let lineDiff = null;
+  let internalReport = null;
   if (variant === 'after') {
     assert.equal(panelDom.completeness, 'complete', 'after: 正常取得した比較の完全性がcompleteではありません');
     assert.deepEqual([...new Set(panelDom.workflowSteps)].sort(), ['export', 'review', 'target'],
@@ -1948,6 +1949,7 @@ async function runVariant(browser, variant, bundleSource, fixture, outDir) {
       bytes: xlsxBytes.length,
       file: path.basename(xlsxFile)
     };
+    internalReport = await captureInternalReport(page, context, outDir);
 
     const profileInput = page.locator('#kus-diff-lite input[data-kus-dl-profile-file="load"]');
     assert.equal(await profileInput.count(), 1, 'after: 比較条件プロファイル読込inputが見つかりません');
@@ -1982,9 +1984,76 @@ async function runVariant(browser, variant, bundleSource, fixture, outDir) {
     objectiveStates,
     browserZoom,
     lineDiff,
+    internalReport,
     apiCalls,
     errors
   };
+}
+
+// 「HTML内容」を社内用（比較設定を含む）にして HTML を再出力し、フィールド単位の「フィールドの設定差分」のダイアログを確かめる。
+// 開くと中へ移り、Tab・Shift+Tab が中で回り、開いている間は背面が読み上げ（Chrome のアクセシビリティツリー）に出ない（通知は残る）。
+// Esc・閉じる・背景で閉じると、開いたボタンへ戻り、開いている間に付けた inert が残らない
+async function captureInternalReport(page, context, outDir) {
+  const contentMode = page.locator('#kus-diff-lite select[aria-label="HTMLに含める内容"]');
+  assert.equal(await contentMode.count(), 1, 'after: 「HTML内容」の選択が見つかりません');
+  await contentMode.selectOption('withCompared');
+  const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+  await page.locator('#kus-diff-lite [data-kus-dl-export="html"]').click();
+  const download = await downloadPromise;
+  const file = path.join(outDir, 'after-report-internal.html');
+  await download.saveAs(file);
+  await contentMode.selectOption('diffOnly');
+
+  const report = await context.newPage();
+  const errors = collectPageErrors(report, 'after-report-internal');
+  try {
+    await report.setViewportSize({ width: 1440, height: 1000 });
+    await report.goto(pathToFileURL(file).href, { waitUntil: 'load' });
+    await report.waitForSelector('#main .sec', { timeout: 15000 });
+    await report.locator('[data-report-tab="settingsLike"]').click();
+    await report.waitForSelector('#settingsLikeRoot [data-field-select]', { timeout: 10000 });
+    const dialog = '#fieldDetailModal [role="dialog"]';
+    const modalOpen = () => report.evaluate(() => document.getElementById('fieldDetailModal')?.hidden === false);
+    const focusInDialog = () => report.evaluate((selector) => !!document.activeElement?.closest?.(selector), dialog);
+    const focusedField = () => report.evaluate(() => document.activeElement?.getAttribute('data-field-select') ?? `(${document.activeElement?.tagName || ''})`);
+    const inertLeft = () => report.evaluate(() => [...document.querySelectorAll('[inert]')].map((element) => element.id || element.tagName.toLowerCase()));
+    const trigger = report.locator('#settingsLikeRoot [data-field-select]').first();
+    const code = await trigger.getAttribute('data-field-select');
+    const openDetail = async () => {
+      await report.locator(`#settingsLikeRoot [data-field-select="${code}"]`).first().focus();
+      await report.keyboard.press('Enter');
+      await report.waitForFunction(() => document.getElementById('fieldDetailModal')?.hidden === false, null, { timeout: 5000 });
+    };
+    await openDetail();
+    assert.equal(await focusInDialog(), true, 'after: 社内用HTML: フィールドの設定差分を開いても、ダイアログの中へ移りません');
+    for (const key of ['Tab', 'Shift+Tab']) {
+      for (let i = 0; i < 4; i += 1) {
+        await report.keyboard.press(key);
+        assert.equal(await focusInDialog(), true, `after: 社内用HTML: フィールドの設定差分を開いている間に、${key} でダイアログの外へ移りました`);
+      }
+    }
+    const exposed = await exposedOutside(report, '#fieldDetailModal, #reportToast');
+    await report.screenshot({ path: path.join(outDir, 'after-report-internal-field-detail.png'), fullPage: false, animations: 'disabled' });
+    assert.deepEqual(exposed, [], `after: 社内用HTML: フィールドの設定差分を開いている間に、背面が読み上げに出ています（${exposed.length} 件: ${exposed.slice(0, 5).join(' / ')}）`);
+    const toastLive = await report.evaluate(() => !document.getElementById('reportToast')?.closest('[inert]'));
+    assert.equal(toastLive, true, 'after: 社内用HTML: フィールドの設定差分を開いている間に、通知が読み上げに出ません');
+    const closeWays = [
+      ['Esc', () => report.keyboard.press('Escape')],
+      ['閉じる', () => report.locator('#fieldDetailModal [data-modal-close]').click()],
+      ['背景', () => report.mouse.click(4, 4)]
+    ];
+    for (const [how, close] of closeWays) {
+      if (!(await modalOpen())) await openDetail();
+      await close();
+      await report.waitForFunction(() => document.getElementById('fieldDetailModal')?.hidden === true, null, { timeout: 5000 });
+      assert.equal(await focusedField(), code, `after: 社内用HTML: フィールドの設定差分を ${how} で閉じたあと、開いたボタンへ戻りません`);
+      assert.deepEqual(await inertLeft(), [], `after: 社内用HTML: フィールドの設定差分を ${how} で閉じたあと、背面の inert が残っています`);
+    }
+    assert.deepEqual(errors, [], 'after: 社内用HTMLでブラウザエラーが発生しました');
+    return { file: path.basename(file), field: code, exposedWhileOpen: exposed.length };
+  } finally {
+    await report.close();
+  }
 }
 
 function escapeHtml(value) {

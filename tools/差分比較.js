@@ -7448,6 +7448,7 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
   let activeFieldCode = '';
   let detailModalOpen = false;
   let fieldDetailReturnFocus = null;
+  let fieldDetailInert = [];
   const reportMemory = new Map();
   // 確認済みチェック（このレポートを開いている間だけ保持）
   const reviewedKeys = new Set();
@@ -10290,8 +10291,40 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
     '</section>';
   }
 
+  // フィールドの設定差分のダイアログを開いている間は、ダイアログから body までの各階層の兄弟（見出し・検索と出力・本文のタブなど。
+  // スクリプトを除く）を inert にして、操作も読み上げも届かないようにする。通知（#reportToast）は読み上げに残すため、
+  // それを含む要素は中へ降りて、通知以外を inert にする。もともと inert のものは触らない
+  function fieldDetailBackground(modal) {
+    const keep = document.getElementById('reportToast');
+    const list = [];
+    const visit = (element) => {
+      if (element === keep || element.tagName === 'SCRIPT' || element.hasAttribute('inert')) return;
+      if (keep && element.contains(keep)) {
+        Array.from(element.children).forEach(visit);
+        return;
+      }
+      list.push(element);
+    };
+    for (let node = modal; node && node !== document.body && node.parentElement; node = node.parentElement) {
+      Array.from(node.parentElement.children).forEach((element) => {
+        if (element !== node) visit(element);
+      });
+    }
+    return list;
+  }
+
+  function setFieldDetailBackgroundInert(open) {
+    fieldDetailInert.forEach((element) => element.removeAttribute('inert'));
+    fieldDetailInert = [];
+    const modal = document.getElementById('fieldDetailModal');
+    if (!open || !modal) return;
+    fieldDetailInert = fieldDetailBackground(modal);
+    fieldDetailInert.forEach((element) => element.setAttribute('inert', ''));
+  }
+
   function closeFieldDetailModal() {
     const returnFocus = fieldDetailReturnFocus;
+    const returnCode = activeFieldCode;
     detailModalOpen = false;
     fieldDetailReturnFocus = null;
     const modal = document.getElementById('fieldDetailModal');
@@ -10299,8 +10332,14 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
     if (modal) modal.hidden = true;
     if (body) body.innerHTML = '';
     document.body.classList.remove('has-modal-open');
-    if (returnFocus && returnFocus.isConnected && typeof returnFocus.focus === 'function') {
-      returnFocus.focus();
+    // 背面の inert を外してから、開いたボタンへ戻す（inert のままではフォーカスを移せない）
+    setFieldDetailBackgroundInert(false);
+    // 開いたボタンが描き直しで置き換わったときは、同じフィールドのボタンへ戻す
+    const target = returnFocus && returnFocus.isConnected
+      ? returnFocus
+      : Array.from(document.querySelectorAll('[data-field-select]')).find((element) => element.getAttribute('data-field-select') === returnCode && element.getClientRects().length > 0);
+    if (target && typeof target.focus === 'function') {
+      target.focus();
     }
   }
 
@@ -10324,6 +10363,7 @@ ${formatSubtableChildrenText(sanitizeHtmlBearingProps(value))}`;
     body.innerHTML = renderFieldDetailPanel(activeFieldCode, model, options);
     modal.hidden = false;
     document.body.classList.add('has-modal-open');
+    setFieldDetailBackgroundInert(true);
     const dialog = modal.querySelector('[role="dialog"]');
     if (dialog && !dialog.contains(document.activeElement)) {
       const firstFocus = dialog.querySelector('[data-modal-close]') || dialog;
