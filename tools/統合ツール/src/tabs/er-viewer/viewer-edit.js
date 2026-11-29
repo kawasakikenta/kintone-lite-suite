@@ -20,6 +20,7 @@ function openEditor(mode, title, sub, bodyHtml, opts){
   const editorOverlay=document.getElementById("editor-overlay");
   if(!editorOverlay.classList.contains("open")) editorReturnFocus=rememberDialogFocus();
   editorOverlay.classList.add("open");
+  setModalLayer("editor",true);
   const first=document.querySelector("#editor-body input,#editor-body select,#editor-body textarea");
   if(first) setTimeout(()=>{try{first.focus();}catch(_){}},50);
 }
@@ -28,6 +29,7 @@ function closeEditor(){
   const editorOverlay=document.getElementById("editor-overlay");
   const wasOpen=editorOverlay.classList.contains("open");
   editorOverlay.classList.remove("open");
+  setModalLayer("editor",false);
   if(wasOpen){ const back=editorReturnFocus; editorReturnFocus=null; restoreDialogFocus(back); }
 }
 function submitEditor(){

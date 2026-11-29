@@ -433,7 +433,7 @@ ${ER_VIEWER_CSS}
 
 <!-- Modal -->
 <div id="modal-overlay" class="overlay" data-action="backdrop" data-dialog="modal">
-  <div id="modal" class="dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h2 id="modal-title"></h2><pre id="modal-content"></pre>
+  <div id="modal" class="dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h2 id="modal-title"></h2><pre id="modal-content" tabindex="0" role="region" aria-label="出力の内容"></pre>
     <div class="actions">
       <button type="button" class="primary" data-action="modal-copy">コピー</button>
       <button type="button" data-action="modal-download">ファイルに保存</button>

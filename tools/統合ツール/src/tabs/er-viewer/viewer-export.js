@@ -243,6 +243,8 @@ function sanitizeEditedClone(clone){
   ["#view-apps","#view-relations"].forEach(sel=>{ const el=clone.querySelector(sel); if(el) el.setAttribute("hidden",""); });
   const diagram=clone.querySelector("#view-diagram");
   if(diagram){ diagram.removeAttribute("inert"); diagram.removeAttribute("aria-hidden"); }
+  // 引き出し・ダイアログを開いている間に背面へ付けた inert も残さない
+  clone.querySelectorAll("[data-er-inert]").forEach(el=>{ el.removeAttribute("inert"); el.removeAttribute("data-er-inert"); });
   const search=clone.querySelector("#search-box");
   if(search) search.removeAttribute("value");
 }
@@ -306,6 +308,7 @@ function openModal(t,text,fn){
   const overlay=document.getElementById("modal-overlay");
   if(!overlay.classList.contains("open")) modalReturnFocus=rememberDialogFocus();
   overlay.classList.add("open");
+  setModalLayer("modal",true);
   const primary=document.querySelector("#modal .actions .primary");
   if(primary) primary.focus();
 }
@@ -313,6 +316,7 @@ function closeModal(){
   const overlay=document.getElementById("modal-overlay");
   const wasOpen=overlay.classList.contains("open");
   overlay.classList.remove("open");
+  setModalLayer("modal",false);
   if(wasOpen){ const back=modalReturnFocus; modalReturnFocus=null; restoreDialogFocus(back); }
 }
 function copyModal(){
