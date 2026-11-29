@@ -373,7 +373,8 @@ table.data-table{width:100%;border-collapse:separate;border-spacing:0;font-size:
 }
 @media (max-width:1023px){
   #sidebar{position:fixed;left:0;top:0;bottom:0;z-index:220;width:min(340px,92vw);flex-basis:auto;box-shadow:var(--shadow-md);transform:translateX(-102%);visibility:hidden;transition:transform .2s,visibility .2s;}
-  #sidebar.open{transform:none;visibility:visible;}
+  /* 開くときは見える状態へすぐ切り替える（開いた直後に引き出しの中へフォーカスを移せるように）。閉じるときは滑り終わってから隠す */
+  #sidebar.open{transform:none;visibility:visible;transition:transform .2s;}
   #sidebar.collapsed{display:flex;}
   #sidebar-close{display:inline-flex;}
   .backdrop.open{display:block;position:fixed;inset:0;z-index:210;background:rgba(15,23,42,0.35);}

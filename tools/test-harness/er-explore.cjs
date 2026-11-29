@@ -403,6 +403,68 @@ const measureOverlaps = (page) => page.evaluate(() => {
   return { nodes: boxes.length, overlaps: overlaps.length, sample: overlaps.slice(0, 3), zoom: Math.round(cy.zoom() * 100) };
 });
 
+// ---------------------------------------------------------------------------
+// 引き出し・ダイアログのフォーカス（開いている間は中に留め、背面は操作も読み上げもできない）
+// ---------------------------------------------------------------------------
+// いまフォーカスのある要素の名前（id か、data-action と文字）・DOM の中の位置（同じ名前のボタンを区別する）・selector の中か
+const focusAt = (page, selector) => page.evaluate((sel) => {
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return { name: 'BODY', index: -1, inside: false };
+  const name = el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}[${el.getAttribute('data-action') || el.getAttribute('aria-label') || ''}]${(el.textContent || '').trim().slice(0, 12)}`;
+  return { name, index: Array.prototype.indexOf.call(document.querySelectorAll('*'), el), inside: !!el.closest(sel) };
+}, selector);
+const isFocused = (page, selector) => page.evaluate((sel) => {
+  const el = document.activeElement;
+  return !!(el && el !== document.body && el.matches(sel));
+}, selector);
+// selector の中の、Tab で移れる要素（画面に出ているもの。閉じた details の中身は除く）の数
+const tabStopCount = (page, selector) => page.evaluate((sel) => {
+  const box = document.querySelector(sel);
+  const inClosedDetails = (el) => { const d = el.closest('details:not([open])'); return !!d && !(el.tagName === 'SUMMARY' && el.parentElement === d); };
+  return [...box.querySelectorAll('a[href],button,input,select,textarea,summary,[tabindex]')]
+    .filter((el) => el.tabIndex >= 0 && !el.disabled && el.type !== 'hidden' && !el.closest('[inert]') && !inClosedDetails(el)
+      && el.checkVisibility({ checkVisibilityCSS: true })).length;
+}, selector);
+// Tab・Shift+Tab を中の要素の数だけ押すと、毎回 selector の中に留まり、中の要素を 1 つずつ回って元の要素へ戻ること
+async function expectTabCycle(page, selector, label) {
+  const stops = await tabStopCount(page, selector);
+  assert.ok(stops > 0, `${label}: Tab で移れる要素がありません`);
+  const start = await focusAt(page, selector);
+  assert.equal(start.inside, true, `${label}: フォーカスが中にありません（${start.name}）`);
+  for (const key of ['Tab', 'Shift+Tab']) {
+    const seen = [];
+    for (let i = 0; i < stops; i += 1) {
+      await page.keyboard.press(key);
+      seen.push(await focusAt(page, selector));
+    }
+    const escaped = seen.filter((s) => !s.inside).map((s) => s.name);
+    assert.deepEqual(escaped.slice(0, 5), [], `${label}: ${key} で外へ移りました（${stops} 回のうち ${escaped.length} 回）`);
+    assert.equal(seen[seen.length - 1].index, start.index, `${label}: ${key} を ${stops} 回押しても 1 周して戻りません（${seen[seen.length - 1].name}）`);
+    assert.equal(new Set(seen.map((s) => s.index)).size, stops, `${label}: ${key} で中の ${stops} 個を 1 つずつ回りません`);
+  }
+  return stops;
+}
+/** 読み上げに出ている（Chrome のアクセシビリティツリーで無視されていない）見出し・操作・領域のうち、selector の外にあるもの。 */
+async function exposedOutside(page, selector) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const roles = new Set(['heading', 'button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'tab', 'tablist', 'tabpanel', 'img', 'main', 'banner', 'complementary', 'navigation', 'search', 'dialog', 'list', 'listitem', 'table', 'row']);
+    const outside = [];
+    for (const node of nodes) {
+      if (node.ignored || !node.backendDOMNodeId || !roles.has(node.role?.value)) continue;
+      const { object } = await cdp.send('DOM.resolveNode', { backendNodeId: node.backendDOMNodeId });
+      const { result } = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: 'function (selector) { return !this.closest || !this.closest(selector); }', arguments: [{ value: selector }], returnByValue: true });
+      if (result.value) outside.push(`${node.role.value}: ${String(node.name?.value || '').slice(0, 24)}`);
+    }
+    return outside;
+  } finally {
+    await cdp.detach();
+  }
+}
+// inert の要素（id か要素名）。ビューアーがもともと付けるもの（表を開いている間の図・閉じた引き出し）も含む
+const inertElements = (page) => page.evaluate(() => [...document.querySelectorAll('[inert]')].map((el) => el.id || el.tagName.toLowerCase()).sort());
+
 async function settleLayout(page) {
   // レイアウトの動き（0.55 秒）と全体表示の合わせ直し（0.45 秒）が終わるまで待つ。
   // 「自動（cose）」は 20 回の計算ごとに描き直しながら動くため、PC が混んでいると 1.6 秒では終わらない。終わる前に測ると、
@@ -1573,6 +1635,319 @@ async function main() {
         const problems = [...viewer.errors, ...viewer.blocked];
         await viewer.context.close();
         assert.deepEqual(problems, []);
+      });
+    }
+
+    console.log('引き出し・ダイアログのフォーカス（開いている間は中に留め、背面は操作も読み上げもできない）');
+    if (shouldRun('focus')) {
+      // 通知（#toast）は、開いている間の操作の結果（コピーしました など）を読み上げるため、背面でも外さない
+      const KEEP = '#toast';
+      const expectHidden = async (page, selector, label) => {
+        const exposed = await exposedOutside(page, `${selector}, ${KEEP}`);
+        assert.deepEqual(exposed, [], `${label}: 開いている間に背面が読み上げに出ています（${exposed.length} 件: ${exposed.slice(0, 5).join(' / ')}）`);
+      };
+      const overlayOpen = (page, id) => page.evaluate((target) => document.getElementById(target).classList.contains('open'), id);
+
+      await check('focus: アプリ一覧の引き出し（390px）は、開くと中へ移り、Tab が中で回り、背面が読み上げに出ず、閉じると開いたボタンへ戻る', async () => {
+        const viewer = await openViewer(browser, generated.business.file, { width: 390, height: 740 });
+        const { page } = viewer;
+        const drawerOpen = () => page.evaluate(() => document.getElementById('sidebar').classList.contains('open'));
+        await page.locator('#sidebar-toggle-btn').click();
+        const opened = await focusAt(page, '#sidebar');
+        assert.equal(opened.name, '#sidebar-close', `開いても引き出しの中へ移りません（${opened.name}）`);
+        const stops = await expectTabCycle(page, '#sidebar', '引き出し');
+        await expectHidden(page, '#sidebar, #sidebar-backdrop', '引き出し');
+        await page.screenshot({ path: path.join(OUT, 'focus-drawer-390.png'), animations: 'disabled' });
+        // 「集計」「項目の種類で強調」を開くと、中のボタンも回る（閉じている間は中へ移れない）
+        await page.evaluate(() => document.querySelectorAll('#sidebar details').forEach((d) => { d.open = true; }));
+        await page.locator('#sidebar-close').focus();
+        const openedStops = await expectTabCycle(page, '#sidebar', '引き出し（集計・項目の種類を開く）');
+        assert.ok(openedStops > stops, `項目の種類のボタンが Tab で回る要素に入りません（${openedStops} 個）`);
+        await page.evaluate(() => document.querySelectorAll('#sidebar details').forEach((d) => { d.open = false; }));
+        // 開いている間は、背面の操作バーのボタンへはフォーカスを移せない
+        await page.locator('#sidebar-toggle-btn').focus();
+        assert.equal(await isFocused(page, '#sidebar-toggle-btn'), false, '開いている間に、背面の操作バーのボタンへフォーカスを移せます');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        assert.equal(await isFocused(page, '#sidebar-toggle-btn'), true, 'Esc で閉じたあと、開いたボタンへ戻りません');
+        // 閉じ方ごとに、開いたボタンへ戻り、開いている間に付けた inert を外す（閉じた引き出しの inert はそのまま）
+        const closeWays = [
+          ['Esc', () => page.keyboard.press('Escape')],
+          ['✕', () => page.locator('#sidebar-close').click()],
+          ['背景', () => page.mouse.click(380, 400)],
+          ['Ctrl+B', () => page.keyboard.press('Control+b')]
+        ];
+        for (const [how, close] of closeWays) {
+          await page.locator('#sidebar-toggle-btn').focus();
+          await page.keyboard.press('Enter');
+          assert.equal(await drawerOpen(), true, `${how}: Enter で開きません`);
+          assert.equal(await isFocused(page, '#sidebar-close'), true, `${how}: Enter で開いても引き出しの中へ移りません`);
+          await close();
+          await page.waitForTimeout(300);
+          assert.equal(await drawerOpen(), false, `${how} で閉じません`);
+          assert.equal(await isFocused(page, '#sidebar-toggle-btn'), true, `${how} で閉じたあと、開いたボタンへ戻りません（${(await focusAt(page, '#topbar')).name}）`);
+          assert.deepEqual(await inertElements(page), ['sidebar'], `${how} で閉じたあと、背面の inert が残っているか、閉じた引き出しの inert が外れています`);
+        }
+        // 表のビュー（図は inert）で開いて閉じても、図の inert は外さない
+        await page.locator('#tab-apps').click();
+        await page.waitForTimeout(200);
+        await page.locator('#sidebar-toggle-btn').click();
+        assert.ok((await inertElements(page)).includes('view-diagram'), '開いている間に図の inert が外れています');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        assert.deepEqual(await inertElements(page), ['sidebar', 'view-diagram'], '閉じたあとに、表を開いている間の図の inert が外れています');
+        await page.locator('#tab-diagram').click();
+        // 開いたまま 1024px 以上へ広げると、引き出しではなくなり、背面の inert を外す
+        await page.locator('#sidebar-toggle-btn').click();
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.waitForTimeout(500);
+        assert.deepEqual(await inertElements(page), [], '開いたまま広げても、背面の inert が外れません');
+        const problems = [...viewer.errors, ...viewer.blocked];
+        await viewer.context.close();
+        assert.deepEqual(problems, []);
+        return `引き出しの中の操作 ${stops} 個（集計・項目の種類を開くと ${openedStops} 個）`;
+      });
+
+      await check('focus: ヘルプは、開くと中へ移り、Tab が中で回り、背面が読み上げに出ず、閉じると開いた場所へ戻る（390px・1440px）', async () => {
+        const details = [];
+        for (const width of [1440, 390]) {
+          const viewer = await openViewer(browser, generated.business.file, { width, height: width < 500 ? 740 : 900 });
+          const { page } = viewer;
+          // 390px ではヘルプのボタンが「⋯」の中にある
+          const openFromButton = async () => {
+            if (!(await page.locator('#help-btn').isVisible())) await page.locator('#mobile-menu-btn').click();
+            await page.locator('#help-btn').focus();
+            await page.keyboard.press('Enter');
+            await page.waitForTimeout(100);
+          };
+          await openFromButton();
+          assert.equal(await overlayOpen(page, 'help-overlay'), true, `${width}px: ヘルプが開きません`);
+          assert.equal((await focusAt(page, '#help-box')).inside, true, `${width}px: 開いてもヘルプの中へ移りません`);
+          const stops = await expectTabCycle(page, '#help-box', `${width}px ヘルプ`);
+          await expectHidden(page, '#help-overlay', `${width}px ヘルプ`);
+          if (width === 390) await page.screenshot({ path: path.join(OUT, 'focus-help-390.png'), animations: 'disabled' });
+          const before = width === 390 ? ['sidebar'] : [];
+          const closeWays = [
+            ['Esc', () => page.keyboard.press('Escape')],
+            ['閉じる', () => page.locator('#help-box [data-action="help-close"]').click()],
+            ['背景', () => page.mouse.click(4, 4)]
+          ];
+          for (const [how, close] of closeWays) {
+            if (how !== 'Esc') await openFromButton();
+            await close();
+            await page.waitForTimeout(150);
+            assert.equal(await overlayOpen(page, 'help-overlay'), false, `${width}px: ${how} でヘルプが閉じません`);
+            assert.equal(await isFocused(page, '#help-btn'), true, `${width}px: ${how} で閉じたあと、開いたボタンへ戻りません（${(await focusAt(page, '#topbar')).name}）`);
+            assert.deepEqual(await inertElements(page), before, `${width}px: ${how} で閉じたあと、背面の inert が残っているか、閉じた引き出しの inert が外れています`);
+          }
+          if (width === 390) {
+            // Esc はヘルプだけを閉じ、「⋯」は開いたまま。もう一度 Esc で「⋯」を閉じると「⋯」のボタンへ戻る
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(150);
+            assert.equal(await page.evaluate(() => document.getElementById('topbar').classList.contains('mobile-open')), false, '390px: Esc で「⋯」が閉じません');
+            assert.equal(await isFocused(page, '#mobile-menu-btn'), true, `390px: 「⋯」を閉じたあと、「⋯」のボタンへ戻りません（${(await focusAt(page, '#topbar')).name}）`);
+          }
+          // ? で開いたときは、押す前の場所へ戻る
+          await page.locator('#tab-diagram').focus();
+          await page.keyboard.press('?');
+          await page.waitForTimeout(100);
+          assert.equal(await overlayOpen(page, 'help-overlay'), true, `${width}px: ? でヘルプが開きません`);
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(150);
+          assert.equal(await isFocused(page, '#tab-diagram'), true, `${width}px: ? で開いて Esc で閉じたあと、元の場所へ戻りません`);
+          const problems = [...viewer.errors, ...viewer.blocked];
+          await viewer.context.close();
+          assert.deepEqual(problems, []);
+          details.push(`${width}px ${stops} 個`);
+        }
+        return `ヘルプの中の操作 ${details.join(' / ')}`;
+      });
+
+      await check('focus: コマンドパレットは、開くと入力欄へ移り、Tab が中で回り、背面が読み上げに出ず、閉じると開く前の場所へ戻る', async () => {
+        const viewer = await openViewer(browser, generated.business.file);
+        const { page } = viewer;
+        await page.locator('#overview-pill').focus();
+        await page.keyboard.press('Control+k');
+        await page.waitForTimeout(100);
+        assert.equal(await isFocused(page, '#cmd-input'), true, '開いても入力欄へ移りません');
+        const stops = await expectTabCycle(page, '#cmd-box', 'コマンドパレット');
+        await expectHidden(page, '#cmd-overlay', 'コマンドパレット');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(150);
+        assert.equal(await isFocused(page, '#overview-pill'), true, 'Esc で閉じたあと、開く前の場所へ戻りません');
+        assert.deepEqual(await inertElements(page), [], '閉じたあとに背面の inert が残っています');
+        // 背景を押して閉じても戻る
+        await page.locator('#search-box').focus();
+        await page.keyboard.press('Control+k');
+        await page.waitForTimeout(100);
+        await page.mouse.click(4, 4);
+        await page.waitForTimeout(150);
+        assert.equal(await overlayOpen(page, 'cmd-overlay'), false, '背景を押しても閉じません');
+        assert.equal(await isFocused(page, '#search-box'), true, '背景を押して閉じたあと、開く前の場所へ戻りません');
+        // コマンドを実行して閉じたときも、開く前の場所へ戻る
+        await page.locator('#tab-diagram').focus();
+        await page.keyboard.press('Control+k');
+        await page.locator('#cmd-input').fill('画面に合わせる');
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(300);
+        assert.equal(await overlayOpen(page, 'cmd-overlay'), false, 'コマンドを実行しても閉じません');
+        assert.equal(await isFocused(page, '#tab-diagram'), true, 'コマンドを実行したあと、開く前の場所へ戻りません');
+        // ヘルプの「コマンドパレットを開く」から開いたときは、ヘルプを開いたボタンへ戻る
+        await page.locator('#help-btn').click();
+        await page.locator('#help-box [data-action="help-cmd"]').click();
+        await page.waitForTimeout(100);
+        assert.equal(await isFocused(page, '#cmd-input'), true, 'ヘルプから開いても入力欄へ移りません');
+        await expectHidden(page, '#cmd-overlay', 'ヘルプから開いたコマンドパレット');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(150);
+        assert.equal(await isFocused(page, '#help-btn'), true, 'ヘルプから開いて閉じたあと、ヘルプを開いたボタンへ戻りません');
+        assert.deepEqual(await inertElements(page), [], 'ヘルプから開いて閉じたあとに背面の inert が残っています');
+        const problems = [...viewer.errors, ...viewer.blocked];
+        await viewer.context.close();
+        assert.deepEqual(problems, []);
+        return `コマンドパレットの中の操作 ${stops} 個`;
+      });
+
+      await check('focus: 出力の画面は、開くと中へ移り、Tab が中で回り（内容の欄にも移れる）、背面が読み上げに出ず、閉じると出力メニューのボタンへ戻る', async () => {
+        const viewer = await openViewer(browser, generated.business.file);
+        const { page } = viewer;
+        const menuButton = '#export-menu > .tb-menu-btn';
+        const openMermaid = async () => {
+          await page.locator(menuButton).click();
+          await page.locator('#export-menu [data-action="mermaid"]').click();
+          await page.waitForTimeout(150);
+        };
+        await openMermaid();
+        assert.equal(await overlayOpen(page, 'modal-overlay'), true, '出力の画面が開きません');
+        assert.equal(await isFocused(page, '#modal [data-action="modal-copy"]'), true, '開いても「コピー」へ移りません');
+        const stops = await expectTabCycle(page, '#modal', '出力の画面');
+        assert.ok(await page.evaluate(() => document.getElementById('modal-content').tabIndex === 0), '内容の欄へ Tab で移れません（矢印キーで読めません）');
+        await expectHidden(page, '#modal-overlay', '出力の画面');
+        // 「コピー」の結果の通知は、開いている間も読み上げに出る（inert にしない）
+        await page.locator('#modal [data-action="modal-copy"]').click();
+        await page.waitForTimeout(150);
+        assert.equal(await page.evaluate(() => !document.getElementById('toast').closest('[inert]') && !!document.getElementById('toast').textContent), true, '開いている間の通知が読み上げに出ません');
+        const closeWays = [
+          ['Esc', () => page.keyboard.press('Escape')],
+          ['閉じる', () => page.locator('#modal [data-action="modal-close"]').click()],
+          ['背景', () => page.mouse.click(4, 4)]
+        ];
+        for (const [how, close] of closeWays) {
+          if (how !== 'Esc') await openMermaid();
+          await close();
+          await page.waitForTimeout(150);
+          assert.equal(await overlayOpen(page, 'modal-overlay'), false, `${how} で閉じません`);
+          assert.equal(await isFocused(page, menuButton), true, `${how} で閉じたあと、出力メニューのボタンへ戻りません（${(await focusAt(page, '#topbar')).name}）`);
+          assert.deepEqual(await inertElements(page), [], `${how} で閉じたあとに背面の inert が残っています`);
+        }
+        const problems = [...viewer.errors, ...viewer.blocked];
+        await viewer.context.close();
+        assert.deepEqual(problems, []);
+        return `出力の画面の中の操作 ${stops} 個`;
+      });
+
+      await check('focus: 編集の画面は、開くと入力欄へ移り、Tab が中で回り、背面が読み上げに出ず、閉じると開いたボタン（描き直した詳細パネルの同じボタン）へ戻る', async () => {
+        const viewer = await openViewer(browser, generated.business.file);
+        const { page } = viewer;
+        const menuButton = '#edit-menu > .tb-menu-btn';
+        const openAddApp = async () => {
+          await page.locator(menuButton).click();
+          await page.locator('#edit-menu [data-action="add-app"]').click();
+          await page.waitForTimeout(150);
+        };
+        await openAddApp();
+        assert.equal(await overlayOpen(page, 'editor-overlay'), true, '編集の画面が開きません');
+        assert.equal(await isFocused(page, '#editor-body input'), true, '開いても入力欄へ移りません');
+        const stops = await expectTabCycle(page, '#editor', '編集の画面');
+        await expectHidden(page, '#editor-overlay', '編集の画面');
+        const closeWays = [
+          ['Esc', () => page.keyboard.press('Escape')],
+          ['キャンセル', () => page.locator('#editor [data-action="editor-close"]').click()],
+          ['背景', () => page.mouse.click(4, 4)]
+        ];
+        for (const [how, close] of closeWays) {
+          if (how !== 'Esc') await openAddApp();
+          await close();
+          await page.waitForTimeout(150);
+          assert.equal(await overlayOpen(page, 'editor-overlay'), false, `${how} で閉じません`);
+          assert.equal(await isFocused(page, menuButton), true, `${how} で閉じたあと、編集メニューのボタンへ戻りません（${(await focusAt(page, '#topbar')).name}）`);
+          assert.deepEqual(await inertElements(page), [], `${how} で閉じたあとに背面の inert が残っています`);
+        }
+        // 詳細パネルの「編集」から開いて保存すると、詳細パネルは描き直される。描き直した同じボタンへ戻る
+        await page.evaluate(() => focusApp(113));
+        await settleLayout(page);
+        const editApp = '#detail [data-action="edit-app"][data-app="113"]';
+        await page.locator(editApp).click();
+        await page.waitForTimeout(150);
+        await page.locator('#ed-eapp-name').fill('フォーカス検査のアプリ');
+        await page.locator('#editor [data-action="editor-submit"]').click();
+        await page.waitForTimeout(200);
+        assert.equal(await page.evaluate(() => document.getElementById('detail-title').textContent.includes('フォーカス検査のアプリ')), true, '保存した名前が詳細パネルに出ていません');
+        assert.equal(await isFocused(page, editApp), true, `保存して閉じたあと、詳細パネルの「編集」へ戻りません（${(await focusAt(page, '#detail')).name}）`);
+        // 項目の ✎ から開いてキャンセルしても、同じ ✎ へ戻る
+        await page.evaluate(() => { const sel = document.getElementById('density-select'); sel.value = 'full'; sel.dispatchEvent(new Event('change', { bubbles: true })); });
+        await page.waitForTimeout(300);
+        const fieldEdit = page.locator('#detail [data-action="edit-field-row"]').first();
+        const fieldKey = await fieldEdit.getAttribute('data-key');
+        await fieldEdit.focus();
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(150);
+        assert.equal(await overlayOpen(page, 'editor-overlay'), true, '項目の ✎ で編集の画面が開きません');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(150);
+        assert.equal(await page.evaluate((key) => { const el = document.activeElement; return !!(el && el.matches('#detail [data-action="edit-field-row"]') && el.getAttribute('data-key') === key); }, fieldKey), true, '項目の ✎ から開いて閉じたあと、同じ ✎ へ戻りません');
+        const problems = [...viewer.errors, ...viewer.blocked];
+        await viewer.context.close();
+        assert.deepEqual(problems, []);
+        return `編集の画面の中の操作 ${stops} 個`;
+      });
+
+      await check('focus: ダイアログを開いている間は、背面に効くショートカット（Delete・Alt+2・Ctrl+B・+・Ctrl+F）を受けず、Ctrl+K・Esc は使える', async () => {
+        const viewer = await openViewer(browser, generated.business.file);
+        const { page } = viewer;
+        const snapshot = () => page.evaluate(() => ({
+          removed: cy.getElementById('a110').hasClass('app-manual-hidden'),
+          view: document.querySelector('.view-tab[aria-selected="true"]').id,
+          sidebarCollapsed: document.getElementById('sidebar').classList.contains('collapsed'),
+          zoom: Math.round(cy.zoom() * 1000)
+        }));
+        await page.evaluate(() => { cy.elements().unselect(); cy.getElementById('a110').select(); });
+        const before = await snapshot();
+        const tried = [];
+        for (const dialog of ['help', 'modal', 'editor']) {
+          if (dialog === 'help') await page.locator('#help-btn').click();
+          if (dialog === 'modal') { await page.locator('#export-menu > .tb-menu-btn').click(); await page.locator('#export-menu [data-action="mermaid"]').click(); }
+          if (dialog === 'editor') { await page.locator('#edit-menu > .tb-menu-btn').click(); await page.locator('#edit-menu [data-action="add-note"]').click(); await page.waitForTimeout(100); await page.locator('#editor [data-action="editor-close"]').focus(); }
+          await page.waitForTimeout(150);
+          const box = { help: '#help-box', modal: '#modal', editor: '#editor' }[dialog];
+          for (const key of ['Delete', 'Alt+2', 'Control+b', '+', 'Control+f']) {
+            await page.keyboard.press(key);
+            await page.waitForTimeout(120);
+            const now = await snapshot();
+            assert.deepEqual(now, before, `${dialog}: ${key} で背面の図・表示が変わりました`);
+            assert.equal((await focusAt(page, box)).inside, true, `${dialog}: ${key} でフォーカスがダイアログの外へ移りました`);
+            tried.push(`${dialog} ${key}`);
+          }
+          // Ctrl+K はダイアログの上にコマンドパレットを開き、閉じるとダイアログへ戻る
+          await page.keyboard.press('Control+k');
+          await page.waitForTimeout(120);
+          assert.equal(await overlayOpen(page, 'cmd-overlay'), true, `${dialog}: Ctrl+K でコマンドパレットが開きません`);
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(120);
+          assert.equal((await focusAt(page, box)).inside, true, `${dialog}: コマンドパレットを閉じたあと、ダイアログへ戻りません`);
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(150);
+          assert.deepEqual(await inertElements(page), [], `${dialog}: 閉じたあとに背面の inert が残っています`);
+        }
+        // ダイアログを閉じれば、同じショートカットが図に効く
+        await page.evaluate(() => document.activeElement && document.activeElement.blur());
+        await page.keyboard.press('Delete');
+        await page.waitForTimeout(150);
+        assert.equal((await snapshot()).removed, true, 'ダイアログを閉じたあとに Delete で図から削除できません');
+        const problems = [...viewer.errors, ...viewer.blocked];
+        await viewer.context.close();
+        assert.deepEqual(problems, []);
+        return `${tried.length} 通り`;
       });
     }
 

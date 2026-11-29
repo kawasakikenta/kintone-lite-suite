@@ -533,12 +533,15 @@ function syncSidebarMode(){
     sidebar.inert=!open;
     sidebar.setAttribute("aria-hidden",String(!open));
     backdrop?.classList.toggle("open",open);
+    // 開いている引き出しの背面（操作バー・図・詳細）は操作も読み上げもできないようにする
+    setModalLayer("sidebar",open);
   }else{
     sidebar.classList.remove("open");
     sidebar.classList.toggle("collapsed",!sidebarDesktopOpen);
     sidebar.inert=false;
     sidebar.removeAttribute("aria-hidden");
     backdrop?.classList.remove("open");
+    setModalLayer("sidebar",false);
   }
   document.getElementById("sidebar-toggle-btn")?.setAttribute("aria-expanded",String(sidebarIsOpen()));
 }
@@ -1193,6 +1196,7 @@ function openCmd(){
   const overlay=document.getElementById("cmd-overlay");
   if(!overlay.classList.contains("open")) cmdReturnFocus=rememberDialogFocus();
   overlay.classList.add("open");
+  setModalLayer("cmd",true);
   const inp=document.getElementById("cmd-input");inp.value="";inp.focus();
   filterCmd("");
 }
@@ -1200,6 +1204,7 @@ function closeCmd(){
   const overlay=document.getElementById("cmd-overlay");
   const wasOpen=overlay.classList.contains("open");
   overlay.classList.remove("open");
+  setModalLayer("cmd",false);
   if(wasOpen){ const back=cmdReturnFocus; cmdReturnFocus=null; restoreDialogFocus(back); }
 }
 
@@ -1237,24 +1242,37 @@ function closeTransientUi(){
   closeCmd();closeModal();closeHelp();closeEditor();closeAllMenus();closeZoomPresets();hideOverview();closeMobileMenu();
 }
 document.addEventListener("keydown",e=>{
+  if(e.key==="Tab"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){ trapModalTab(e); return; }
+  // ダイアログを開いている間は、背面（図・表・アプリ一覧）に効くショートカットを受けない。
+  // 受けるのは Ctrl+K（ダイアログの上にコマンドパレット）・Ctrl+P・F11・Esc と、コマンドパレットの中の矢印キー・Enter だけ
+  const inDialog=erDialogOpen();
   if(e.key==="k"&&(e.ctrlKey||e.metaKey)){e.preventDefault();openCmd();}
-  if(e.key==="b"&&(e.ctrlKey||e.metaKey)){e.preventDefault();toggleSidebar();}
-  if(e.key==="f"&&(e.ctrlKey||e.metaKey)){e.preventDefault();document.getElementById("search-box").focus();document.getElementById("search-box").select();}
+  if(!inDialog){
+    if(e.key==="b"&&(e.ctrlKey||e.metaKey)){e.preventDefault();toggleSidebar();}
+    // 検索欄は操作バーにある。引き出しを開いている間は操作バーに移れないため、引き出しを閉じてから移る
+    if(e.key==="f"&&(e.ctrlKey||e.metaKey)){e.preventDefault();closeSidebarDrawer();document.getElementById("search-box").focus();document.getElementById("search-box").select();}
+  }
   if(e.key==="p"&&(e.ctrlKey||e.metaKey)&&!e.shiftKey){e.preventDefault();printDiagram();}
-  if(e.altKey&&!e.ctrlKey&&!e.metaKey&&["1","2","3"].includes(e.key)){e.preventDefault();setView(["diagram","apps","relations"][Number(e.key)-1]);}
-  if(e.key==="F"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();toggleFocusMode();}
-  if(e.key==="P"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();togglePinFromSelection();}
-  if(e.key==="0"&&(e.ctrlKey||e.metaKey)){e.preventDefault();fit();}
-  if((e.key==="z"||e.key==="Z")&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!isTypingTarget(e.target)){e.preventDefault();undoLast();}
+  if(!inDialog){
+    if(e.altKey&&!e.ctrlKey&&!e.metaKey&&["1","2","3"].includes(e.key)){e.preventDefault();setView(["diagram","apps","relations"][Number(e.key)-1]);}
+    if(e.key==="F"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();toggleFocusMode();}
+    if(e.key==="P"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();togglePinFromSelection();}
+    if(e.key==="0"&&(e.ctrlKey||e.metaKey)){e.preventDefault();fit();}
+    if((e.key==="z"||e.key==="Z")&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!isTypingTarget(e.target)){e.preventDefault();undoLast();}
+  }
   if(e.key==="Escape"){
+    // いちばん上のダイアログだけを閉じる（ダイアログから開いたコマンドパレットなら、元のダイアログへ戻る。
+    // 開いたボタンが「⋯」の中にあるときに「⋯」まで閉じると、戻る先が消えるため、メニューなどは閉じない）
+    if(erDialogOpen()){ closeErDialog(erModalStack[erModalStack.length-1]); return; }
     const hadDialog=["cmd-overlay","modal-overlay","help-overlay","editor-overlay"].some(id=>document.getElementById(id)?.classList.contains("open"));
+    if(hadDialog){ closeCmd();closeModal();closeHelp();closeEditor(); return; }
     const hadMenu=!!document.querySelector(".tb-menu.open")||!!document.querySelector("#overview:not(.collapsed)");
     closeTransientUi();
-    if(hadDialog||hadMenu) return;
+    if(hadMenu) return;
     if(isDrawerLayout()&&sidebarIsOpen()){ closeSidebar(); return; }
     closeDetail();toggleAnalysisPanel(false);clearFocus(true);clearAnalysisHighlight();
   }
-  if((e.key==="Delete"||e.key==="Backspace")&&!isTypingTarget(e.target)&&activeView==="diagram"){
+  if((e.key==="Delete"||e.key==="Backspace")&&!inDialog&&!isTypingTarget(e.target)&&activeView==="diagram"){
     const selEdges=cy.edges(":selected");
     const selNotes=cy.nodes(".note-node:selected");
     const selNodes=cy.nodes(":selected").not(".app-manual-hidden").not(".note-node");
@@ -1266,8 +1284,8 @@ document.addEventListener("keydown",e=>{
     }
   }
   if(!isTypingTarget(e.target)){
-    if(e.key==="?"||(e.key==="/"&&e.shiftKey)){e.preventDefault();openHelp();}
-    if(activeView==="diagram"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+    if(!inDialog&&(e.key==="?"||(e.key==="/"&&e.shiftKey))){e.preventDefault();openHelp();}
+    if(!inDialog&&activeView==="diagram"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
       if(e.key==="+"||e.key==="="){e.preventDefault();zoomIn();}
       if(e.key==="-"||e.key==="_"){e.preventDefault();zoomOut();}
       if(e.key==="0"){e.preventDefault();zoomReset();}
@@ -1403,8 +1421,14 @@ function toggleMobileMenu(){
   document.getElementById("mobile-menu-btn")?.setAttribute("aria-expanded",String(open));
 }
 function closeMobileMenu(){
-  document.getElementById("topbar")?.classList.remove("mobile-open");
-  document.getElementById("mobile-menu-btn")?.setAttribute("aria-expanded","false");
+  const topbar=document.getElementById("topbar");
+  const button=document.getElementById("mobile-menu-btn");
+  const active=document.activeElement;
+  const focusInside=!!(topbar&&topbar.classList.contains("mobile-open")&&active&&typeof active.closest==="function"&&active.closest(".tb-actions"));
+  topbar?.classList.remove("mobile-open");
+  button?.setAttribute("aria-expanded","false");
+  // 「⋯」の中の操作にフォーカスがあったときは、隠れる操作から「⋯」へ戻す
+  if(focusInside&&button&&button.getClientRects().length>0) button.focus();
 }
 let resizeTimer=0;
 window.addEventListener("resize",()=>{
@@ -1421,7 +1445,92 @@ function rememberDialogFocus(){
   return (menu&&menu.querySelector(".tb-menu-btn"))||active;
 }
 function restoreDialogFocus(target){
-  if(target&&target.isConnected&&target.getClientRects().length>0) target.focus();
+  if(!target) return;
+  // 開いたボタンが描き直しで置き換わったとき（詳細パネルの「編集」・✎ など）は、同じ操作・同じ対象のボタンへ戻す
+  const el=target.isConnected?target:sameControlAs(target);
+  if(el&&el.isConnected&&el.getClientRects().length>0) el.focus();
+}
+function sameControlAs(el){
+  if(!el||typeof el.getAttribute!=="function") return null;
+  if(el.id) return document.getElementById(el.id);
+  const action=el.getAttribute("data-action");
+  if(!action) return null;
+  const data=Array.prototype.filter.call(el.attributes||[],attr=>attr.name.indexOf("data-")===0);
+  return Array.prototype.find.call(document.querySelectorAll("[data-action]"),candidate=>
+    candidate.getAttribute("data-action")===action
+    &&data.every(attr=>candidate.getAttribute(attr.name)===attr.value)
+    &&candidate.getClientRects().length>0)||null;
+}
+
+// ─── 開いている間は、背面を操作・読み上げの対象から外す（狭い画面のアプリ一覧の引き出し・ダイアログ） ───
+// 開いた順に積み、いちばん上の層から body までの各階層の兄弟に inert を付ける（背景の幕・通知・スクリプトは除く）。
+// 通知（#toast）は、開いている間の操作の結果（コピーしました など）を読み上げるために残す。
+// もともと inert の要素（表を開いている間の図・閉じた引き出しなど）は触らず、ここで付けた inert（data-er-inert の印）だけを外す。
+// Tab・Shift+Tab は、いちばん上の層の中で回す（inert だけでは、最後の操作の次の Tab がブラウザの操作部へ出るため）
+const ER_MODAL_LAYERS={
+  sidebar:{root:"sidebar",box:"sidebar",dialog:false},
+  cmd:{root:"cmd-overlay",box:"cmd-box",dialog:true},
+  modal:{root:"modal-overlay",box:"modal",dialog:true},
+  editor:{root:"editor-overlay",box:"editor",dialog:true},
+  help:{root:"help-overlay",box:"help-box",dialog:true}
+};
+const ER_MODAL_KEEP_IDS=new Set(["sidebar-backdrop","toast"]);
+let erModalStack=[];
+function setModalLayer(name,open){
+  if(!Object.prototype.hasOwnProperty.call(ER_MODAL_LAYERS,name)) return;
+  const was=erModalStack.join(",");
+  erModalStack=erModalStack.filter(n=>n!==name);
+  if(open) erModalStack.push(name);
+  if(erModalStack.join(",")!==was) syncModalInert();
+}
+function topModalLayer(){
+  const name=erModalStack[erModalStack.length-1];
+  return name?ER_MODAL_LAYERS[name]:null;
+}
+// ダイアログ（引き出しではないもの）を開いているか
+function erDialogOpen(){
+  const top=topModalLayer();
+  return !!(top&&top.dialog);
+}
+function syncModalInert(){
+  document.querySelectorAll("[data-er-inert]").forEach(el=>{ el.removeAttribute("inert"); el.removeAttribute("data-er-inert"); });
+  const top=topModalLayer();
+  const root=top&&document.getElementById(top.root);
+  if(!root) return;
+  for(let node=root;node&&node!==document.body&&node.parentElement;node=node.parentElement){
+    Array.prototype.forEach.call(node.parentElement.children,el=>{
+      if(el===node||ER_MODAL_KEEP_IDS.has(el.id)||el.tagName==="SCRIPT"||el.tagName==="STYLE"||el.hasAttribute("inert")) return;
+      el.setAttribute("inert","");
+      el.setAttribute("data-er-inert","");
+    });
+  }
+}
+function isModalTabStop(el){
+  if(el.tabIndex<0||el.disabled||el.type==="hidden"||el.closest("[inert]")) return false;
+  // 閉じた details の中身（その details の summary を除く）には移れない
+  for(let d=el.closest("details");d;d=d.parentElement?d.parentElement.closest("details"):null){
+    if(!d.open&&!(el.tagName==="SUMMARY"&&el.parentElement===d)) return false;
+  }
+  if(typeof el.checkVisibility==="function") return el.checkVisibility({checkVisibilityCSS:true,visibilityProperty:true});
+  return el.getClientRects().length>0;
+}
+function modalTabStops(box){
+  return Array.prototype.filter.call(box.querySelectorAll('a[href],button,input,select,textarea,summary,[tabindex]'),isModalTabStop);
+}
+// いちばん上の層の中で Tab・Shift+Tab を回す。層を開いていなければ何もしない
+function trapModalTab(e){
+  const top=topModalLayer();
+  const box=top&&document.getElementById(top.box);
+  if(!box) return;
+  const stops=modalTabStops(box);
+  if(!stops.length){ e.preventDefault(); return; }
+  const active=document.activeElement;
+  const inside=!!(active&&box.contains(active));
+  const edge=e.shiftKey?stops[0]:stops[stops.length-1];
+  if(!inside||active===edge){
+    e.preventDefault();
+    (e.shiftKey?stops[stops.length-1]:stops[0]).focus();
+  }
 }
 
 // ─── Help modal ───
@@ -1430,6 +1539,7 @@ function openHelp(){
   const overlay=document.getElementById("help-overlay");
   if(!overlay.classList.contains("open")) helpReturnFocus=rememberDialogFocus();
   overlay.classList.add("open");
+  setModalLayer("help",true);
   const close=document.querySelector("#help-box .close-row button");
   if(close) close.focus();
 }
@@ -1437,6 +1547,7 @@ function closeHelp(){
   const overlay=document.getElementById("help-overlay");
   const wasOpen=overlay.classList.contains("open");
   overlay.classList.remove("open");
+  setModalLayer("help",false);
   if(wasOpen){ const back=helpReturnFocus; helpReturnFocus=null; restoreDialogFocus(back); }
 }
 

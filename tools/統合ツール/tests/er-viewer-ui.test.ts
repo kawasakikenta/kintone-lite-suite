@@ -85,14 +85,18 @@ describe('ER viewer dialog focus', () => {
 
   function createDom() {
     const classes = new Map<string, Set<string>>();
+    // focused は、フォーカスを移した順と、背面の扱い（setModalLayer）を呼んだ順を一緒に記録する
     const state = { active: null as any, focused: [] as string[] };
-    const element = (id: string, visible = true): any => {
+    const element = (id: string, visible = true, data: Record<string, string> = {}): any => {
       classes.set(id, new Set());
+      const attributes = Object.entries(data).map(([name, value]) => ({ name, value }));
       const el: any = {
-        id,
+        id: Object.keys(data).length ? '' : id,
         isConnected: true,
         visible,
         textContent: '',
+        attributes,
+        getAttribute: (name: string) => attributes.find((attr) => attr.name === name)?.value ?? null,
         classList: {
           add: (c: string) => classes.get(id)!.add(c),
           remove: (c: string) => classes.get(id)!.delete(c),
@@ -107,11 +111,17 @@ describe('ER viewer dialog focus', () => {
     const elements: Record<string, any> = {};
     for (const id of ['modal-overlay', 'modal-title', 'modal-content', 'primary', 'menuItem', 'menuTrigger', 'body']) elements[id] = element(id);
     elements.menuItem.closest = () => ({ querySelector: () => elements.menuTrigger });
+    // 詳細パネルの「編集」（描き直すと同じ操作・同じ対象の別の要素に置き換わる）と、別のアプリの「編集」
+    elements.detailEdit = element('detailEdit', true, { 'data-app': '113', 'data-action': 'edit-app' });
+    elements.redrawnEdit = element('redrawnEdit', true, { 'data-app': '113', 'data-action': 'edit-app' });
+    elements.otherEdit = element('otherEdit', true, { 'data-app': '7', 'data-action': 'edit-app' });
+    const actionButtons = [elements.otherEdit, elements.redrawnEdit];
     const document = {
       body: elements.body,
       get activeElement() { return state.active; },
       getElementById: (id: string) => elements[id],
-      querySelector: (selector: string) => (selector === '#modal .actions .primary' ? elements.primary : null)
+      querySelector: (selector: string) => (selector === '#modal .actions .primary' ? elements.primary : null),
+      querySelectorAll: (selector: string) => (selector === '[data-action]' ? actionButtons : [])
     };
     return { document, elements, state };
   }
@@ -122,10 +132,14 @@ describe('ER viewer dialog focus', () => {
       'let modalReturnFocus=null;',
       extractFunction(script, 'rememberDialogFocus'),
       extractFunction(script, 'restoreDialogFocus'),
+      extractFunction(script, 'sameControlAs'),
       extractFunction(script, 'openModal'),
       extractFunction(script, 'closeModal')
     ].join('\n');
-    const context: any = { document: dom.document };
+    const context: any = {
+      document: dom.document,
+      setModalLayer: (name: string, open: boolean) => { dom.state.focused.push(`layer:${name}:${open}`); }
+    };
     runInNewContext(source, context);
     return context;
   }
@@ -140,6 +154,19 @@ describe('ER viewer dialog focus', () => {
     dom.elements.menuItem.visible = false;
     context.closeModal();
     expect(dom.state.active).toBe(dom.elements.menuTrigger);
+    // 開くときは背面を外してから中へ移し、閉じるときは背面を戻してから開いた場所へ戻す（inert のままでは戻せない）
+    expect(dom.state.focused).toEqual(['layer:modal:true', 'primary', 'layer:modal:false', 'menuTrigger']);
+  });
+
+  it('returns focus to the redrawn button with the same action and target when the opener was replaced', () => {
+    const dom = createDom();
+    const context = load(dom);
+    dom.state.active = dom.elements.detailEdit;
+    context.openModal('Mermaid', 'erDiagram', 'er.mmd');
+    // 保存すると詳細パネルが描き直され、開いたボタンは文書から外れる
+    dom.elements.detailEdit.isConnected = false;
+    context.closeModal();
+    expect(dom.state.active).toBe(dom.elements.redrawnEdit);
   });
 
   it('does not steal focus when closeModal runs while no dialog is open', () => {
@@ -147,7 +174,7 @@ describe('ER viewer dialog focus', () => {
     const context = load(dom);
     dom.state.active = dom.elements.menuTrigger;
     context.closeModal();
-    expect(dom.state.focused).toEqual([]);
+    expect(dom.state.focused).toEqual(['layer:modal:false']);
   });
 });
 

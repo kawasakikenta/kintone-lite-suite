@@ -555,8 +555,13 @@ describe('ER diagram HTML', () => {
     expect(script).toContain('if(restore&&document.contains(restore)&&restore.getClientRects().length) restore.focus();');
     expect(script).toContain('function closeMobileMenu()');
     expect(script).toContain('setAttribute("aria-expanded",String(open))');
-    // Esc は開いているダイアログ・メニューから順に閉じる
-    expect(script).toContain('if(hadDialog||hadMenu) return;');
+    // Esc はいちばん上のダイアログだけを閉じ、ダイアログが無ければメニューから順に閉じる
+    expect(script).toContain('if(erDialogOpen()){ closeErDialog(erModalStack[erModalStack.length-1]); return; }');
+    expect(script).toContain('if(hadMenu) return;');
+    // 引き出し・ダイアログを開いている間は、背面に inert（data-er-inert の印）を付け、Tab を中で回す。開くと引き出しはすぐ見える状態にする
+    expect(script).toContain('el.setAttribute("data-er-inert","");');
+    expect(script).toContain('if(e.key==="Tab"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){ trapModalTab(e); return; }');
+    expect(html).toContain('#sidebar.open{transform:none;visibility:visible;transition:transform .2s;}');
     expect(script).toContain('closeDetail();toggleAnalysisPanel(false);clearFocus(true);clearAnalysisHighlight();');
   });
 

@@ -674,6 +674,11 @@ describe('diff/html export', () => {
     expect(script).toContain("'ArrowLeft', 'ArrowRight', 'Home', 'End'");
     expect(script).toContain("e.key === 'Tab' && detailModalOpen");
     expect(script).toContain('fieldDetailReturnFocus');
+    // 開いている間は背面を inert にし（通知 #reportToast は残す）、閉じたら外してから開いたボタン（描き直したら同じフィールドのボタン）へ戻す
+    expect(script).toContain('fieldDetailInert = fieldDetailBackground(modal);');
+    expect(script).toContain("const keep = document.getElementById('reportToast');");
+    expect(script).toContain('setFieldDetailBackgroundInert(false);');
+    expect(script).toContain("element.getAttribute('data-field-select') === returnCode");
     expect(() => new Function(script)).not.toThrow();
   });
 

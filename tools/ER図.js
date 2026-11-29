@@ -5223,7 +5223,8 @@ table.data-table{width:100%;border-collapse:separate;border-spacing:0;font-size:
 }\r
 @media (max-width:1023px){\r
   #sidebar{position:fixed;left:0;top:0;bottom:0;z-index:220;width:min(340px,92vw);flex-basis:auto;box-shadow:var(--shadow-md);transform:translateX(-102%);visibility:hidden;transition:transform .2s,visibility .2s;}\r
-  #sidebar.open{transform:none;visibility:visible;}\r
+  /* 開くときは見える状態へすぐ切り替える（開いた直後に引き出しの中へフォーカスを移せるように）。閉じるときは滑り終わってから隠す */\r
+  #sidebar.open{transform:none;visibility:visible;transition:transform .2s;}\r
   #sidebar.collapsed{display:flex;}\r
   #sidebar-close{display:inline-flex;}\r
   .backdrop.open{display:block;position:fixed;inset:0;z-index:210;background:rgba(15,23,42,0.35);}\r
@@ -7145,6 +7146,7 @@ function openEditor(mode, title, sub, bodyHtml, opts){\r
   const editorOverlay=document.getElementById("editor-overlay");\r
   if(!editorOverlay.classList.contains("open")) editorReturnFocus=rememberDialogFocus();\r
   editorOverlay.classList.add("open");\r
+  setModalLayer("editor",true);\r
   const first=document.querySelector("#editor-body input,#editor-body select,#editor-body textarea");\r
   if(first) setTimeout(()=>{try{first.focus();}catch(_){}},50);\r
 }\r
@@ -7153,6 +7155,7 @@ function closeEditor(){\r
   const editorOverlay=document.getElementById("editor-overlay");\r
   const wasOpen=editorOverlay.classList.contains("open");\r
   editorOverlay.classList.remove("open");\r
+  setModalLayer("editor",false);\r
   if(wasOpen){ const back=editorReturnFocus; editorReturnFocus=null; restoreDialogFocus(back); }\r
 }\r
 function submitEditor(){\r
@@ -8218,12 +8221,15 @@ function syncSidebarMode(){\r
     sidebar.inert=!open;\r
     sidebar.setAttribute("aria-hidden",String(!open));\r
     backdrop?.classList.toggle("open",open);\r
+    // 開いている引き出しの背面（操作バー・図・詳細）は操作も読み上げもできないようにする\r
+    setModalLayer("sidebar",open);\r
   }else{\r
     sidebar.classList.remove("open");\r
     sidebar.classList.toggle("collapsed",!sidebarDesktopOpen);\r
     sidebar.inert=false;\r
     sidebar.removeAttribute("aria-hidden");\r
     backdrop?.classList.remove("open");\r
+    setModalLayer("sidebar",false);\r
   }\r
   document.getElementById("sidebar-toggle-btn")?.setAttribute("aria-expanded",String(sidebarIsOpen()));\r
 }\r
@@ -8878,6 +8884,7 @@ function openCmd(){\r
   const overlay=document.getElementById("cmd-overlay");\r
   if(!overlay.classList.contains("open")) cmdReturnFocus=rememberDialogFocus();\r
   overlay.classList.add("open");\r
+  setModalLayer("cmd",true);\r
   const inp=document.getElementById("cmd-input");inp.value="";inp.focus();\r
   filterCmd("");\r
 }\r
@@ -8885,6 +8892,7 @@ function closeCmd(){\r
   const overlay=document.getElementById("cmd-overlay");\r
   const wasOpen=overlay.classList.contains("open");\r
   overlay.classList.remove("open");\r
+  setModalLayer("cmd",false);\r
   if(wasOpen){ const back=cmdReturnFocus; cmdReturnFocus=null; restoreDialogFocus(back); }\r
 }\r
 \r
@@ -8922,24 +8930,37 @@ function closeTransientUi(){\r
   closeCmd();closeModal();closeHelp();closeEditor();closeAllMenus();closeZoomPresets();hideOverview();closeMobileMenu();\r
 }\r
 document.addEventListener("keydown",e=>{\r
+  if(e.key==="Tab"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){ trapModalTab(e); return; }\r
+  // ダイアログを開いている間は、背面（図・表・アプリ一覧）に効くショートカットを受けない。\r
+  // 受けるのは Ctrl+K（ダイアログの上にコマンドパレット）・Ctrl+P・F11・Esc と、コマンドパレットの中の矢印キー・Enter だけ\r
+  const inDialog=erDialogOpen();\r
   if(e.key==="k"&&(e.ctrlKey||e.metaKey)){e.preventDefault();openCmd();}\r
-  if(e.key==="b"&&(e.ctrlKey||e.metaKey)){e.preventDefault();toggleSidebar();}\r
-  if(e.key==="f"&&(e.ctrlKey||e.metaKey)){e.preventDefault();document.getElementById("search-box").focus();document.getElementById("search-box").select();}\r
+  if(!inDialog){\r
+    if(e.key==="b"&&(e.ctrlKey||e.metaKey)){e.preventDefault();toggleSidebar();}\r
+    // 検索欄は操作バーにある。引き出しを開いている間は操作バーに移れないため、引き出しを閉じてから移る\r
+    if(e.key==="f"&&(e.ctrlKey||e.metaKey)){e.preventDefault();closeSidebarDrawer();document.getElementById("search-box").focus();document.getElementById("search-box").select();}\r
+  }\r
   if(e.key==="p"&&(e.ctrlKey||e.metaKey)&&!e.shiftKey){e.preventDefault();printDiagram();}\r
-  if(e.altKey&&!e.ctrlKey&&!e.metaKey&&["1","2","3"].includes(e.key)){e.preventDefault();setView(["diagram","apps","relations"][Number(e.key)-1]);}\r
-  if(e.key==="F"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();toggleFocusMode();}\r
-  if(e.key==="P"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();togglePinFromSelection();}\r
-  if(e.key==="0"&&(e.ctrlKey||e.metaKey)){e.preventDefault();fit();}\r
-  if((e.key==="z"||e.key==="Z")&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!isTypingTarget(e.target)){e.preventDefault();undoLast();}\r
+  if(!inDialog){\r
+    if(e.altKey&&!e.ctrlKey&&!e.metaKey&&["1","2","3"].includes(e.key)){e.preventDefault();setView(["diagram","apps","relations"][Number(e.key)-1]);}\r
+    if(e.key==="F"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();toggleFocusMode();}\r
+    if(e.key==="P"&&e.shiftKey&&!e.isComposing&&!e.repeat&&!isInteractiveShortcutTarget(e.target)){e.preventDefault();togglePinFromSelection();}\r
+    if(e.key==="0"&&(e.ctrlKey||e.metaKey)){e.preventDefault();fit();}\r
+    if((e.key==="z"||e.key==="Z")&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!isTypingTarget(e.target)){e.preventDefault();undoLast();}\r
+  }\r
   if(e.key==="Escape"){\r
+    // いちばん上のダイアログだけを閉じる（ダイアログから開いたコマンドパレットなら、元のダイアログへ戻る。\r
+    // 開いたボタンが「⋯」の中にあるときに「⋯」まで閉じると、戻る先が消えるため、メニューなどは閉じない）\r
+    if(erDialogOpen()){ closeErDialog(erModalStack[erModalStack.length-1]); return; }\r
     const hadDialog=["cmd-overlay","modal-overlay","help-overlay","editor-overlay"].some(id=>document.getElementById(id)?.classList.contains("open"));\r
+    if(hadDialog){ closeCmd();closeModal();closeHelp();closeEditor(); return; }\r
     const hadMenu=!!document.querySelector(".tb-menu.open")||!!document.querySelector("#overview:not(.collapsed)");\r
     closeTransientUi();\r
-    if(hadDialog||hadMenu) return;\r
+    if(hadMenu) return;\r
     if(isDrawerLayout()&&sidebarIsOpen()){ closeSidebar(); return; }\r
     closeDetail();toggleAnalysisPanel(false);clearFocus(true);clearAnalysisHighlight();\r
   }\r
-  if((e.key==="Delete"||e.key==="Backspace")&&!isTypingTarget(e.target)&&activeView==="diagram"){\r
+  if((e.key==="Delete"||e.key==="Backspace")&&!inDialog&&!isTypingTarget(e.target)&&activeView==="diagram"){\r
     const selEdges=cy.edges(":selected");\r
     const selNotes=cy.nodes(".note-node:selected");\r
     const selNodes=cy.nodes(":selected").not(".app-manual-hidden").not(".note-node");\r
@@ -8951,8 +8972,8 @@ document.addEventListener("keydown",e=>{\r
     }\r
   }\r
   if(!isTypingTarget(e.target)){\r
-    if(e.key==="?"||(e.key==="/"&&e.shiftKey)){e.preventDefault();openHelp();}\r
-    if(activeView==="diagram"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){\r
+    if(!inDialog&&(e.key==="?"||(e.key==="/"&&e.shiftKey))){e.preventDefault();openHelp();}\r
+    if(!inDialog&&activeView==="diagram"&&!e.ctrlKey&&!e.metaKey&&!e.altKey){\r
       if(e.key==="+"||e.key==="="){e.preventDefault();zoomIn();}\r
       if(e.key==="-"||e.key==="_"){e.preventDefault();zoomOut();}\r
       if(e.key==="0"){e.preventDefault();zoomReset();}\r
@@ -9088,8 +9109,14 @@ function toggleMobileMenu(){\r
   document.getElementById("mobile-menu-btn")?.setAttribute("aria-expanded",String(open));\r
 }\r
 function closeMobileMenu(){\r
-  document.getElementById("topbar")?.classList.remove("mobile-open");\r
-  document.getElementById("mobile-menu-btn")?.setAttribute("aria-expanded","false");\r
+  const topbar=document.getElementById("topbar");\r
+  const button=document.getElementById("mobile-menu-btn");\r
+  const active=document.activeElement;\r
+  const focusInside=!!(topbar&&topbar.classList.contains("mobile-open")&&active&&typeof active.closest==="function"&&active.closest(".tb-actions"));\r
+  topbar?.classList.remove("mobile-open");\r
+  button?.setAttribute("aria-expanded","false");\r
+  // 「⋯」の中の操作にフォーカスがあったときは、隠れる操作から「⋯」へ戻す\r
+  if(focusInside&&button&&button.getClientRects().length>0) button.focus();\r
 }\r
 let resizeTimer=0;\r
 window.addEventListener("resize",()=>{\r
@@ -9106,7 +9133,92 @@ function rememberDialogFocus(){\r
   return (menu&&menu.querySelector(".tb-menu-btn"))||active;\r
 }\r
 function restoreDialogFocus(target){\r
-  if(target&&target.isConnected&&target.getClientRects().length>0) target.focus();\r
+  if(!target) return;\r
+  // 開いたボタンが描き直しで置き換わったとき（詳細パネルの「編集」・✎ など）は、同じ操作・同じ対象のボタンへ戻す\r
+  const el=target.isConnected?target:sameControlAs(target);\r
+  if(el&&el.isConnected&&el.getClientRects().length>0) el.focus();\r
+}\r
+function sameControlAs(el){\r
+  if(!el||typeof el.getAttribute!=="function") return null;\r
+  if(el.id) return document.getElementById(el.id);\r
+  const action=el.getAttribute("data-action");\r
+  if(!action) return null;\r
+  const data=Array.prototype.filter.call(el.attributes||[],attr=>attr.name.indexOf("data-")===0);\r
+  return Array.prototype.find.call(document.querySelectorAll("[data-action]"),candidate=>\r
+    candidate.getAttribute("data-action")===action\r
+    &&data.every(attr=>candidate.getAttribute(attr.name)===attr.value)\r
+    &&candidate.getClientRects().length>0)||null;\r
+}\r
+\r
+// ─── 開いている間は、背面を操作・読み上げの対象から外す（狭い画面のアプリ一覧の引き出し・ダイアログ） ───\r
+// 開いた順に積み、いちばん上の層から body までの各階層の兄弟に inert を付ける（背景の幕・通知・スクリプトは除く）。\r
+// 通知（#toast）は、開いている間の操作の結果（コピーしました など）を読み上げるために残す。\r
+// もともと inert の要素（表を開いている間の図・閉じた引き出しなど）は触らず、ここで付けた inert（data-er-inert の印）だけを外す。\r
+// Tab・Shift+Tab は、いちばん上の層の中で回す（inert だけでは、最後の操作の次の Tab がブラウザの操作部へ出るため）\r
+const ER_MODAL_LAYERS={\r
+  sidebar:{root:"sidebar",box:"sidebar",dialog:false},\r
+  cmd:{root:"cmd-overlay",box:"cmd-box",dialog:true},\r
+  modal:{root:"modal-overlay",box:"modal",dialog:true},\r
+  editor:{root:"editor-overlay",box:"editor",dialog:true},\r
+  help:{root:"help-overlay",box:"help-box",dialog:true}\r
+};\r
+const ER_MODAL_KEEP_IDS=new Set(["sidebar-backdrop","toast"]);\r
+let erModalStack=[];\r
+function setModalLayer(name,open){\r
+  if(!Object.prototype.hasOwnProperty.call(ER_MODAL_LAYERS,name)) return;\r
+  const was=erModalStack.join(",");\r
+  erModalStack=erModalStack.filter(n=>n!==name);\r
+  if(open) erModalStack.push(name);\r
+  if(erModalStack.join(",")!==was) syncModalInert();\r
+}\r
+function topModalLayer(){\r
+  const name=erModalStack[erModalStack.length-1];\r
+  return name?ER_MODAL_LAYERS[name]:null;\r
+}\r
+// ダイアログ（引き出しではないもの）を開いているか\r
+function erDialogOpen(){\r
+  const top=topModalLayer();\r
+  return !!(top&&top.dialog);\r
+}\r
+function syncModalInert(){\r
+  document.querySelectorAll("[data-er-inert]").forEach(el=>{ el.removeAttribute("inert"); el.removeAttribute("data-er-inert"); });\r
+  const top=topModalLayer();\r
+  const root=top&&document.getElementById(top.root);\r
+  if(!root) return;\r
+  for(let node=root;node&&node!==document.body&&node.parentElement;node=node.parentElement){\r
+    Array.prototype.forEach.call(node.parentElement.children,el=>{\r
+      if(el===node||ER_MODAL_KEEP_IDS.has(el.id)||el.tagName==="SCRIPT"||el.tagName==="STYLE"||el.hasAttribute("inert")) return;\r
+      el.setAttribute("inert","");\r
+      el.setAttribute("data-er-inert","");\r
+    });\r
+  }\r
+}\r
+function isModalTabStop(el){\r
+  if(el.tabIndex<0||el.disabled||el.type==="hidden"||el.closest("[inert]")) return false;\r
+  // 閉じた details の中身（その details の summary を除く）には移れない\r
+  for(let d=el.closest("details");d;d=d.parentElement?d.parentElement.closest("details"):null){\r
+    if(!d.open&&!(el.tagName==="SUMMARY"&&el.parentElement===d)) return false;\r
+  }\r
+  if(typeof el.checkVisibility==="function") return el.checkVisibility({checkVisibilityCSS:true,visibilityProperty:true});\r
+  return el.getClientRects().length>0;\r
+}\r
+function modalTabStops(box){\r
+  return Array.prototype.filter.call(box.querySelectorAll('a[href],button,input,select,textarea,summary,[tabindex]'),isModalTabStop);\r
+}\r
+// いちばん上の層の中で Tab・Shift+Tab を回す。層を開いていなければ何もしない\r
+function trapModalTab(e){\r
+  const top=topModalLayer();\r
+  const box=top&&document.getElementById(top.box);\r
+  if(!box) return;\r
+  const stops=modalTabStops(box);\r
+  if(!stops.length){ e.preventDefault(); return; }\r
+  const active=document.activeElement;\r
+  const inside=!!(active&&box.contains(active));\r
+  const edge=e.shiftKey?stops[0]:stops[stops.length-1];\r
+  if(!inside||active===edge){\r
+    e.preventDefault();\r
+    (e.shiftKey?stops[stops.length-1]:stops[0]).focus();\r
+  }\r
 }\r
 \r
 // ─── Help modal ───\r
@@ -9115,6 +9227,7 @@ function openHelp(){\r
   const overlay=document.getElementById("help-overlay");\r
   if(!overlay.classList.contains("open")) helpReturnFocus=rememberDialogFocus();\r
   overlay.classList.add("open");\r
+  setModalLayer("help",true);\r
   const close=document.querySelector("#help-box .close-row button");\r
   if(close) close.focus();\r
 }\r
@@ -9122,6 +9235,7 @@ function closeHelp(){\r
   const overlay=document.getElementById("help-overlay");\r
   const wasOpen=overlay.classList.contains("open");\r
   overlay.classList.remove("open");\r
+  setModalLayer("help",false);\r
   if(wasOpen){ const back=helpReturnFocus; helpReturnFocus=null; restoreDialogFocus(back); }\r
 }\r
 \r
@@ -9543,6 +9657,8 @@ function sanitizeEditedClone(clone){\r
   ["#view-apps","#view-relations"].forEach(sel=>{ const el=clone.querySelector(sel); if(el) el.setAttribute("hidden",""); });\r
   const diagram=clone.querySelector("#view-diagram");\r
   if(diagram){ diagram.removeAttribute("inert"); diagram.removeAttribute("aria-hidden"); }\r
+  // 引き出し・ダイアログを開いている間に背面へ付けた inert も残さない\r
+  clone.querySelectorAll("[data-er-inert]").forEach(el=>{ el.removeAttribute("inert"); el.removeAttribute("data-er-inert"); });\r
   const search=clone.querySelector("#search-box");\r
   if(search) search.removeAttribute("value");\r
 }\r
@@ -9606,6 +9722,7 @@ function openModal(t,text,fn){\r
   const overlay=document.getElementById("modal-overlay");\r
   if(!overlay.classList.contains("open")) modalReturnFocus=rememberDialogFocus();\r
   overlay.classList.add("open");\r
+  setModalLayer("modal",true);\r
   const primary=document.querySelector("#modal .actions .primary");\r
   if(primary) primary.focus();\r
 }\r
@@ -9613,6 +9730,7 @@ function closeModal(){\r
   const overlay=document.getElementById("modal-overlay");\r
   const wasOpen=overlay.classList.contains("open");\r
   overlay.classList.remove("open");\r
+  setModalLayer("modal",false);\r
   if(wasOpen){ const back=modalReturnFocus; modalReturnFocus=null; restoreDialogFocus(back); }\r
 }\r
 function copyModal(){\r
@@ -10676,7 +10794,7 @@ ${ER_VIEWER_CSS}
 
 <!-- Modal -->
 <div id="modal-overlay" class="overlay" data-action="backdrop" data-dialog="modal">
-  <div id="modal" class="dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h2 id="modal-title"></h2><pre id="modal-content"></pre>
+  <div id="modal" class="dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h2 id="modal-title"></h2><pre id="modal-content" tabindex="0" role="region" aria-label="出力の内容"></pre>
     <div class="actions">
       <button type="button" class="primary" data-action="modal-copy">コピー</button>
       <button type="button" data-action="modal-download">ファイルに保存</button>
