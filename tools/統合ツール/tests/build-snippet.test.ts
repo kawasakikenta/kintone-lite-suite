@@ -27,10 +27,11 @@ const source = [
   ''
 ].join('\r\n');
 
-function run(mode: 'console' | 'bookmarklet'): string {
-  const file = join(dir, 'sample.js');
-  writeFileSync(file, source, 'utf8');
-  return execFileSync(process.execPath, [script, file, mode], { encoding: 'utf8' }).replace(/\r?\n$/, '');
+function run(mode: 'console' | 'bookmarklet', code = source, name = 'sample.js'): string {
+  const file = join(dir, name);
+  writeFileSync(file, code, 'utf8');
+  // execFileSync は標準出力をパイプで受け取る（`| clip` などで貼り付けるときと同じ）
+  return execFileSync(process.execPath, [script, file, mode], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).replace(/\r?\n$/, '');
 }
 
 function evaluate(code: string): { lib: string; text: string } {
@@ -54,5 +55,16 @@ describe('build-snippet', () => {
     expect(bookmarklet.startsWith('javascript:')).toBe(true);
     const out = evaluate(decodeURIComponent(bookmarklet.slice('javascript:'.length)));
     expect(out).toEqual(expected);
+  });
+
+  // 以前はブックマークレット用の出力の直後に process.exit() を呼んでいたため、パイプへの書き込みが終わる前に終了し、
+  // 先頭の 64KB（ER図.js なら約 219 万文字のうち 65,536 文字）だけが出力されていた。
+  it('writes the whole output to a pipe in both modes, even for large bundles', () => {
+    const large = `(() => {\r\n  globalThis.__out = { lib: ${JSON.stringify('ライブラリ本体 '.repeat(20000))}, text: 'end' };\r\n})();\r\n`;
+    const expectedLarge = evaluate(large);
+    const bookmarklet = run('bookmarklet', large, 'large.js');
+    expect(bookmarklet.length).toBeGreaterThan(64 * 1024);
+    expect(evaluate(decodeURIComponent(bookmarklet.slice('javascript:'.length)))).toEqual(expectedLarge);
+    expect(evaluate(run('console', large, 'large.js'))).toEqual(expectedLarge);
   });
 });
