@@ -33,15 +33,11 @@ if (!source) {
 // 見分けられず、中身を壊すため。改行コードだけを LF にそろえる（テンプレートリテラルの値も LF として読まれるので変わらない）。
 const oneLine = source.replace(/\r\n/g, '\n');
 
-if (mode === 'bookmarklet') {
-  const bookmarklet = `javascript:${encodeURIComponent(oneLine)}`;
-  console.log(bookmarklet);
-  process.exit(0);
-}
-
-if (mode !== 'console') {
+if (mode !== 'console' && mode !== 'bookmarklet') {
   console.error(`Unknown mode: ${mode} (use "console" or "bookmarklet")`);
   process.exit(1);
 }
 
-console.log(oneLine);
+// 書き終えたら process.exit() を呼ばずに終える。出力先がパイプ（`| clip`・`| pbcopy`・テストの execFileSync など）のとき、
+// 標準出力への書き込みは非同期で、process.exit() は書き終わる前にプロセスを終えるため、出力が先頭の 64KB で切れる。
+console.log(mode === 'bookmarklet' ? `javascript:${encodeURIComponent(oneLine)}` : oneLine);
